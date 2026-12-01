@@ -1,0 +1,164 @@
+spring:
+  application:
+    name: crm-backend
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/crm}
+    username: ${DB_USER:crm}
+    password: ${DB_PASSWORD:crm}
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX:20}
+      minimum-idle: 4
+      connection-timeout: 20000
+      pool-name: crm-pool
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          batch_size: 50
+          time_zone: UTC
+        order_inserts: true
+        order_updates: true
+        query:
+          in_clause_parameter_padding: true
+        format_sql: false
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    locations: classpath:db/migration
+    validate-on-migrate: true
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      timeout: 3s
+      lettuce:
+        pool:
+          max-active: 16
+          max-idle: 8
+  servlet:
+    multipart:
+      max-file-size: ${UPLOAD_MAX_FILE_SIZE:25MB}
+      max-request-size: ${UPLOAD_MAX_REQUEST_SIZE:30MB}
+  jackson:
+    default-property-inclusion: non_null
+    serialization:
+      write-dates-as-timestamps: false
+  mvc:
+    throw-exception-if-no-handler-found: true
+  web:
+    resources:
+      add-mappings: false
+  task:
+    scheduling:
+      pool:
+        size: 4
+
+server:
+  port: ${SERVER_PORT:8080}
+  servlet:
+    context-path: /
+  compression:
+    enabled: true
+  error:
+    include-message: never
+    include-stacktrace: never
+  tomcat:
+    max-http-form-post-size: 2MB
+    relaxed-query-chars: "[,]"
+  forward-headers-strategy: native
+
+management:
+  endpoints:
+    web:
+      base-path: /actuator
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: when-authorized
+  health:
+    redis:
+      enabled: true
+
+springdoc:
+  api-docs:
+    enabled: ${SWAGGER_ENABLED:true}
+  swagger-ui:
+    enabled: ${SWAGGER_ENABLED:true}
+    path: /swagger-ui.html
+    operations-sorter: alpha
+    tags-sorter: alpha
+
+crm:
+  tenant:
+    # Multi-tenant: discriminator column `tenant_id` on every table.
+    # Resolution order: JWT claim -> X-Tenant header (login only) -> subdomain -> default.
+    default-code: ${TENANT_DEFAULT_CODE:default}
+    header-name: X-Tenant
+    resolve-from-subdomain: ${TENANT_FROM_SUBDOMAIN:false}
+    base-domain: ${TENANT_BASE_DOMAIN:crm.local}
+  security:
+    jwt:
+      issuer: agency-crm
+      secret: ${JWT_SECRET:change-me-dev-secret-change-me-dev-secret-change-me-64-bytes-min}
+      access-token-minutes: 15
+      refresh-token-days: 7
+    login:
+      max-failed-attempts: 5
+      lock-minutes: 15
+    rate-limit:
+      login-per-15min: 20
+      api-per-minute: 300
+    cors:
+      allowed-origins: ${CORS_ORIGINS:http://localhost:5173,http://localhost:3000}
+    cookie:
+      refresh-name: crm_rt
+      secure: ${COOKIE_SECURE:false}
+      same-site: ${COOKIE_SAME_SITE:Lax}
+      domain: ${COOKIE_DOMAIN:}
+  crypto:
+    # AES-256-GCM key for column-level encryption of PII + health data (base64, 32 bytes)
+    aes-key: ${CRYPTO_AES_KEY:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
+  storage:
+    provider: ${STORAGE_PROVIDER:local}
+    local:
+      root: ${STORAGE_ROOT:./data/crm-files}
+    max-size-mb:
+      default: 10
+      recording: 25
+      document: 10
+      image: 5
+    allowed-extensions: mp3,wav,m4a,ogg,webm,pdf,jpg,jpeg,png,webp,xlsx,xls,csv,docx
+  rtc:
+    stun-urls: ${RTC_STUN_URLS:stun:localhost:3478}
+    turn-urls: ${RTC_TURN_URLS:turn:localhost:3478?transport=udp}
+    turn-static-secret: ${RTC_TURN_SECRET:dev-turn-secret}
+    credential-ttl-seconds: 3600
+  jobs:
+    refill-lead-days: 3
+    mis-snapshot-cron: "0 15 23 * * *"
+    refill-task-cron: "0 0 7 * * *"
+    expiry-alert-cron: "0 30 7 * * *"
+    celebration-cron: "0 0 9 * * *"
+    cleanup-cron: "0 0 2 * * *"
+  retention:
+    chat-days: 365
+    recording-days: 90
+    audit-days: 1825
+  invoice:
+    prefix: ${INVOICE_PREFIX:INV}
+    place-of-supply-state-code: ${GST_STATE_CODE:27}
+
+logging:
+  level:
+    root: INFO
+    com.agency.crm: ${LOG_LEVEL:INFO}
+    org.hibernate.SQL: WARN
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%X{traceId}] [%X{tenant}] %logger{36} - %msg%n"

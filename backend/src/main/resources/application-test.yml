@@ -1,0 +1,17 @@
+spring:
+  flyway:
+    enabled: true
+  jpa:
+    hibernate:
+      ddl-auto: validate
+  data:
+    redis:
+      host: localhost
+      port: 6379
+crm:
+  storage:
+    local:
+      root: ./build/test-files
+  security:
+    jwt:
+      secret: test-secret-test-secret-test-secret-test-secret-test-secret-123456

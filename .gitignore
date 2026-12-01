@@ -1,0 +1,34 @@
+# Build
+target/
+build/
+*.class
+*.jar
+!.mvn/wrapper/maven-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.settings/
+.project
+.classpath
+
+# Env & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Runtime data
+data/
+logs/
+*.log
+crm-files/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Docs source
+*.pdf

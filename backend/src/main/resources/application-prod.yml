@@ -1,0 +1,25 @@
+spring:
+  jpa:
+    properties:
+      hibernate:
+        format_sql: false
+server:
+  tomcat:
+    threads:
+      max: 200
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+crm:
+  security:
+    cookie:
+      secure: true
+      same-site: Strict
+logging:
+  level:
+    root: WARN
+    com.agency.crm: INFO
+  file:
+    name: /var/log/crm/crm-backend.log
