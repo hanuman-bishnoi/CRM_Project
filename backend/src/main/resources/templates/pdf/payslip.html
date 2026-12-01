@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8"/>
+    <title>Payslip</title>
+    <style>
+        @page { size: A4; margin: 18mm 15mm; }
+        body { font-family: Helvetica, Arial, sans-serif; font-size: 11px; color: #0F172A; }
+        h1 { font-size: 16px; margin: 0 0 2px 0; }
+        .muted { color: #475569; }
+        .header { border-bottom: 2px solid #0F766E; padding-bottom: 8px; margin-bottom: 14px; }
+        .title { font-size: 13px; font-weight: bold; text-align: center;
+                 background: #F1F5F9; padding: 6px; margin-bottom: 14px; letter-spacing: 0.5px; }
+        table { width: 100%; border-collapse: collapse; }
+        .meta td { padding: 3px 0; vertical-align: top; }
+        .meta .label { color: #475569; width: 28%; }
+        .amounts { margin-top: 12px; }
+        .amounts th { background: #F1F5F9; text-align: left; padding: 6px; border: 1px solid #E2E8F0;
+                      font-size: 11px; }
+        .amounts td { padding: 5px 6px; border: 1px solid #E2E8F0; }
+        .amounts td.num { text-align: right; font-family: "Courier New", monospace; }
+        .total td { font-weight: bold; background: #F6F8FA; }
+        .net { margin-top: 14px; border: 1px solid #0F766E; background: #CCFBF1; padding: 8px; }
+        .net .amount { font-size: 15px; font-weight: bold; }
+        .footer { margin-top: 22px; font-size: 9px; color: #94A3B8; text-align: center;
+                  border-top: 1px solid #E2E8F0; padding-top: 6px; }
+    </style>
+</head>
+<body>
+<div class="header">
+    <h1 th:text="${tenantName}">Company</h1>
+    <div class="muted" th:text="${tenantAddress}">Address</div>
+</div>
+
+<div class="title">
+    PAYSLIP FOR <span th:text="${period}">00/0000</span>
+</div>
+
+<table class="meta">
+    <tr>
+        <td class="label">Employee</td>
+        <td><strong th:text="${employeeName}">Name</strong></td>
+        <td class="label">Employee code</td>
+        <td th:text="${employeeCode}">EMP0001</td>
+    </tr>
+    <tr>
+        <td class="label">Date of joining</td>
+        <td th:text="${joinedOn}">01/01/2024</td>
+        <td class="label">Bank</td>
+        <td th:text="${bankName} ?: '-'">-</td>
+    </tr>
+    <tr>
+        <td class="label">Working days</td>
+        <td th:text="${workingDays}">26</td>
+        <td class="label">Present days</td>
+        <td th:text="${presentDays}">24</td>
+    </tr>
+    <tr>
+        <td class="label">Paid leave</td>
+        <td th:text="${paidLeaveDays}">1</td>
+        <td class="label">Unpaid leave</td>
+        <td th:text="${unpaidLeaveDays}">0</td>
+    </tr>
+</table>
+
+<table class="amounts">
+    <tr>
+        <th style="width: 35%;">Earnings</th>
+        <th style="width: 15%; text-align: right;">Amount (INR)</th>
+        <th style="width: 35%;">Deductions</th>
+        <th style="width: 15%; text-align: right;">Amount (INR)</th>
+    </tr>
+    <tr th:each="entry, iter : ${earnings}">
+        <td th:text="${entry.key}">Basic</td>
+        <td class="num" th:text="${entry.value}">0.00</td>
+        <td th:text="${iter.index < deductions.size() ? deductions.keySet().toArray()[iter.index] : ''}">PF</td>
+        <td class="num"
+            th:text="${iter.index < deductions.size() ? deductions.values().toArray()[iter.index] : ''}">0.00</td>
+    </tr>
+    <tr class="total">
+        <td>Gross earnings</td>
+        <td class="num" th:text="${grossEarnings}">0.00</td>
+        <td>Total deductions</td>
+        <td class="num" th:text="${totalDeductions}">0.00</td>
+    </tr>
+</table>
+
+<div class="net">
+    <table>
+        <tr>
+            <td>Net pay</td>
+            <td style="text-align: right;" class="amount">
+                INR <span th:text="${netPay}">0.00</span>
+            </td>
+        </tr>
+        <tr>
+            <td colspan="2" class="muted" th:text="${netPayWords}">Amount in words</td>
+        </tr>
+    </table>
+</div>
+
+<div class="footer">
+    This is a computer generated payslip and does not need a signature.
+    Generated on <span th:text="${generatedAt}">date</span>.
+</div>
+</body>
+</html>
