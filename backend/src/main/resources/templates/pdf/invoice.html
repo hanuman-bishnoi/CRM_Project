@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8"/>
+    <title>Tax Invoice</title>
+    <style>
+        @page { size: A4; margin: 12mm 10mm; }
+        body { font-family: Helvetica, Arial, sans-serif; font-size: 10px; color: #0F172A; }
+        .wrap { border: 1px solid #0F172A; }
+        .head { padding: 8px 10px; border-bottom: 1px solid #0F172A; }
+        .head h1 { font-size: 15px; margin: 0 0 2px 0; }
+        .head .muted { color: #475569; font-size: 9px; }
+        .doc-title { text-align: center; font-size: 12px; font-weight: bold; letter-spacing: 1px;
+                     padding: 4px; background: #F1F5F9; border-bottom: 1px solid #0F172A; }
+        .parties { width: 100%; border-collapse: collapse; }
+        .parties td { width: 50%; padding: 8px 10px; vertical-align: top;
+                      border-bottom: 1px solid #0F172A; }
+        .parties td:first-child { border-right: 1px solid #0F172A; }
+        .label { color: #475569; font-size: 9px; text-transform: uppercase; letter-spacing: 0.4px; }
+        table.items { width: 100%; border-collapse: collapse; }
+        table.items th { background: #F1F5F9; border-bottom: 1px solid #0F172A; padding: 5px 4px;
+                         font-size: 9px; text-align: left; }
+        table.items td { padding: 4px; border-bottom: 1px solid #E2E8F0; font-size: 9px;
+                         vertical-align: top; }
+        .num { text-align: right; font-family: "Courier New", monospace; }
+        .mono { font-family: "Courier New", monospace; }
+        .totals { width: 100%; border-collapse: collapse; border-top: 1px solid #0F172A; }
+        .totals td { padding: 3px 10px; }
+        .totals .k { text-align: right; color: #475569; }
+        .totals .v { text-align: right; width: 110px; font-family: "Courier New", monospace; }
+        .grand { font-weight: bold; font-size: 11px; background: #F1F5F9; }
+        .words { padding: 6px 10px; border-top: 1px solid #0F172A; font-size: 9px; }
+        .foot { padding: 8px 10px; border-top: 1px solid #0F172A; font-size: 9px; color: #475569; }
+        .sign { margin-top: 26px; text-align: right; font-size: 9px; }
+        .cancelled { color: #DC2626; font-weight: bold; font-size: 13px; text-align: center;
+                     padding: 4px; }
+    </style>
+</head>
+<body>
+<div class="wrap">
+    <div class="cancelled" th:if="${cancelled}">** CANCELLED **</div>
+
+    <div class="head">
+        <h1 th:text="${sellerName}">Seller</h1>
+        <div class="muted" th:text="${sellerAddress}">Address</div>
+        <div class="muted">
+            <span th:if="${sellerGstin}">GSTIN: <span class="mono" th:text="${sellerGstin}">-</span></span>
+            <span th:if="${sellerDrugLicense}"> &nbsp;|&nbsp; Drug Licence:
+                <span class="mono" th:text="${sellerDrugLicense}">-</span></span>
+        </div>
+    </div>
+
+    <div class="doc-title">TAX INVOICE</div>
+
+    <table class="parties">
+        <tr>
+            <td>
+                <div class="label">Billed to</div>
+                <div><strong th:text="${buyerName}">Patient</strong></div>
+                <div th:text="${buyerAddress} ?: ''">Address</div>
+                <div>Phone: <span class="mono" th:text="${buyerPhone}">-</span></div>
+                <div th:if="${buyerGstin}">GSTIN: <span class="mono" th:text="${buyerGstin}">-</span></div>
+            </td>
+            <td>
+                <div class="label">Invoice details</div>
+                <div>Invoice no: <strong class="mono" th:text="${invoiceNo}">INV</strong></div>
+                <div>Invoice date: <span th:text="${invoiceDate}">date</span></div>
+                <div>Order no: <span class="mono" th:text="${orderNo}">ORD</span></div>
+                <div>Place of supply: <span th:text="${placeOfSupply}">state</span>
+                    <span th:text="${interstate} ? '(IGST)' : '(CGST + SGST)'">()</span></div>
+            </td>
+        </tr>
+    </table>
+
+    <table class="items">
+        <tr>
+            <th style="width: 3%;">#</th>
+            <th style="width: 26%;">Medicine</th>
+            <th style="width: 8%;">HSN</th>
+            <th style="width: 11%;">Batch</th>
+            <th style="width: 8%;">Expiry</th>
+            <th style="width: 5%;" class="num">Qty</th>
+            <th style="width: 8%;" class="num">MRP</th>
+            <th style="width: 8%;" class="num">Rate</th>
+            <th style="width: 9%;" class="num">Taxable</th>
+            <th style="width: 5%;" class="num">GST%</th>
+            <th style="width: 9%;" class="num">Tax</th>
+            <th style="width: 10%;" class="num">Amount</th>
+        </tr>
+        <tr th:each="item : ${items}">
+            <td th:text="${item.srNo}">1</td>
+            <td th:text="${item.description}">Medicine</td>
+            <td class="mono" th:text="${item.hsnCode}">3004</td>
+            <td class="mono" th:text="${item.batchNo}">B1</td>
+            <td th:text="${item.expiryDate}">2027-01</td>
+            <td class="num" th:text="${item.quantity}">1</td>
+            <td class="num" th:text="${item.mrp}">0.00</td>
+            <td class="num" th:text="${item.rate}">0.00</td>
+            <td class="num" th:text="${item.taxableValue}">0.00</td>
+            <td class="num" th:text="${item.gstRate}">12</td>
+            <td class="num"
+                th:text="${interstate} ? ${item.igst} : ${item.cgst} + ' + ' + ${item.sgst}">0.00</td>
+            <td class="num" th:text="${item.lineTotal}">0.00</td>
+        </tr>
+    </table>
+
+    <table class="totals">
+        <tr>
+            <td class="k">Taxable value</td>
+            <td class="v" th:text="${taxableValue}">0.00</td>
+        </tr>
+        <tr th:unless="${interstate}">
+            <td class="k">CGST</td>
+            <td class="v" th:text="${cgstTotal}">0.00</td>
+        </tr>
+        <tr th:unless="${interstate}">
+            <td class="k">SGST</td>
+            <td class="v" th:text="${sgstTotal}">0.00</td>
+        </tr>
+        <tr th:if="${interstate}">
+            <td class="k">IGST</td>
+            <td class="v" th:text="${igstTotal}">0.00</td>
+        </tr>
+        <tr>
+            <td class="k">Discount</td>
+            <td class="v" th:text="'-' + ${discountTotal}">0.00</td>
+        </tr>
+        <tr>
+            <td class="k">Delivery fee</td>
+            <td class="v" th:text="${deliveryFee}">0.00</td>
+        </tr>
+        <tr>
+            <td class="k">Round off</td>
+            <td class="v" th:text="${roundOff}">0.00</td>
+        </tr>
+        <tr class="grand">
+            <td class="k">Grand total (INR)</td>
+            <td class="v" th:text="${grandTotal}">0.00</td>
+        </tr>
+    </table>
+
+    <div class="words">
+        <span class="label">Amount in words:</span>
+        <span th:text="${amountInWords}">words</span>
+    </div>
+
+    <div class="foot">
+        <div th:if="${terms}" th:text="${terms}">Terms</div>
+        <div>Goods dispensed under the supervision of a registered pharmacist.</div>
+        <div class="sign">
+            For <strong th:text="${sellerName}">Seller</strong><br/><br/>
+            Authorised signatory
+        </div>
+    </div>
+</div>
+</body>
+</html>
