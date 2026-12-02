@@ -77,7 +77,8 @@ public class AuthService {
 
     // ------------------------------------------------------------------ login
 
-    @Transactional
+    // Rejected sign-ins still need their attempt records and lockout updates committed.
+    @Transactional(noRollbackFor = ApiException.class)
     public LoginResponse login(LoginRequest request, String ip, String userAgent) {
         if (!rateLimiter.allowLogin(ip == null ? "unknown" : ip)) {
             recordAttempt(request.identifier(), null, "RATE_LIMITED", ip, userAgent);
@@ -85,7 +86,7 @@ public class AuthService {
                     "Too many login attempts from this network. Try again later.");
         }
 
-        User user = userRepository.findByEmailOrPhone(request.identifier().trim())
+        User user = userRepository.findByEmailOrPhoneForLogin(request.identifier().trim())
                 .orElseThrow(() -> {
                     recordAttempt(request.identifier(), null, "BAD_CREDENTIALS", ip, userAgent);
                     return invalidCredentials();

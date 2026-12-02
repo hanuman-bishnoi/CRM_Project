@@ -141,6 +141,10 @@ public class StockService {
     public void deduct(Long batchId, int quantity, String refType, Long refId, String reason) {
         MedicineBatch batch = batchRepository.findByIdForUpdate(batchId)
                 .orElseThrow(() -> new NotFoundException("Batch", batchId));
+        if (batch.isExpired() || batch.getStatus() == MedicineBatch.Status.EXPIRED) {
+            throw new BusinessRuleException("BATCH_EXPIRED",
+                    "Batch " + batch.getBatchNo() + " has expired and cannot be dispatched");
+        }
 
         if (batch.getQtyAvailable() < quantity) {
             throw new BusinessRuleException("INSUFFICIENT_STOCK",
@@ -322,7 +326,8 @@ public class StockService {
 
         auditService.recordSensitive("MedicineBatch", batchId, AuditLog.Action.STATUS_CHANGE,
                 "Batch " + batch.getBatchNo() + " recalled: " + reason);
-        notifyInventoryTeam("Batch recalled: " + batch.getBatchNo(), reason, batchId);
+        sendInventoryAlert(inventoryAlertRecipients(), Notification.Type.LOW_STOCK,
+                "Batch recalled: " + batch.getBatchNo(), reason, "BATCH", batchId);
         return toBatchResponse(batch);
     }
 
@@ -357,6 +362,26 @@ public class StockService {
         return stockSummaryRepository.findNearExpiry(TenantContext.require()).stream()
                 .map(this::toSummaryItem)
                 .toList();
+    }
+
+    @Transactional
+    public int sendStockAlerts() {
+        List<User> recipients = inventoryAlertRecipients();
+        int sent = 0;
+        for (StockSummaryItem item : lowStock()) {
+            String title = (item.totalAvailable() == 0 ? "Out of stock: " : "Low stock: ") + item.brandName();
+            String body = "%d unit(s) in stock, threshold is %d"
+                    .formatted(item.totalAvailable(), item.lowStockThreshold());
+            sent += sendInventoryAlert(recipients, Notification.Type.LOW_STOCK,
+                    title, body, "MEDICINE", item.medicineId());
+        }
+        for (StockSummaryItem item : nearExpiry()) {
+            int expiring = item.qtyExpiring30d() + item.qtyExpiring60d() + item.qtyExpiring90d();
+            String body = "%d unit(s) expire within 90 days".formatted(expiring);
+            sent += sendInventoryAlert(recipients, Notification.Type.NEAR_EXPIRY,
+                    "Near expiry: " + item.brandName(), body, "MEDICINE", item.medicineId());
+        }
+        return sent;
     }
 
     public Page<BatchResponse> expiringBetween(LocalDate from, LocalDate to, Pageable pageable) {
@@ -470,16 +495,28 @@ public class StockService {
         String title = available == 0
                 ? "Out of stock: " + medicine.getBrandName()
                 : "Low stock: " + medicine.getBrandName();
-        notifyInventoryTeam(title,
+        sendInventoryAlert(inventoryAlertRecipients(), Notification.Type.LOW_STOCK, title,
                 "%d unit(s) left, threshold is %d".formatted(available, medicine.getLowStockThreshold()),
-                medicineId);
+                "MEDICINE", medicineId);
     }
 
-    private void notifyInventoryTeam(String title, String body, Long refId) {
-        List<User> recipients = userRepository.findActiveByRoleCodes(
+    private List<User> inventoryAlertRecipients() {
+        return userRepository.findActiveByRoleCodes(
                 List.of("INVENTORY_MANAGER", "PHARMACIST", "ADMIN"));
-        recipients.forEach(user -> notificationService.notifyOncePerDay(user.getId(),
-                Notification.Type.LOW_STOCK, title, body, "MEDICINE", refId, "/inventory/summary"));
+    }
+
+    private int sendInventoryAlert(List<User> recipients, Notification.Type type,
+                                   String title, String body, String refType, Long refId) {
+        int titleLength = title.codePointCount(0, title.length());
+        String notificationTitle = title.substring(0, title.offsetByCodePoints(0, Math.min(200, titleLength)));
+        int sent = 0;
+        for (User user : recipients) {
+            if (notificationService.notifyOncePerDay(user.getId(), type, notificationTitle, body,
+                    refType, refId, "/inventory/summary")) {
+                sent++;
+            }
+        }
+        return sent;
     }
 
     private Medicine requireMedicine(Long medicineId) {

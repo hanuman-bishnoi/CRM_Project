@@ -70,9 +70,11 @@ public interface MedicineBatchRepository extends JpaRepository<MedicineBatch, Lo
     }
 
     /** Batches that have passed their expiry date but are still marked ACTIVE. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
            select b from MedicineBatch b
            where b.deletedAt is null and b.status = :active and b.expiryDate <= :today
+           order by b.expiryDate, b.id
            """)
     List<MedicineBatch> findNewlyExpired(@Param("today") LocalDate today,
                                          @Param("active") MedicineBatch.Status active);

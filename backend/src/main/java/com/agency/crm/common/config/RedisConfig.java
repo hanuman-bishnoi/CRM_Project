@@ -1,5 +1,6 @@
 package com.agency.crm.common.config;
 
+import com.agency.crm.common.tenant.Tenant;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.cache.annotation.EnableCaching;
 import org.springframework.context.annotation.Bean;
@@ -10,6 +11,7 @@ import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 import org.springframework.data.redis.serializer.GenericJackson2JsonRedisSerializer;
+import org.springframework.data.redis.serializer.Jackson2JsonRedisSerializer;
 import org.springframework.data.redis.serializer.RedisSerializationContext;
 import org.springframework.data.redis.serializer.StringRedisSerializer;
 
@@ -52,7 +54,9 @@ public class RedisConfig {
                         .fromSerializer(new GenericJackson2JsonRedisSerializer(objectMapper)));
 
         Map<String, RedisCacheConfiguration> perCache = Map.of(
-                "tenantByCode", defaults.entryTtl(Duration.ofMinutes(30)),
+                "tenantByCode", defaults.entryTtl(Duration.ofMinutes(30))
+                        .serializeValuesWith(RedisSerializationContext.SerializationPair.fromSerializer(
+                                new Jackson2JsonRedisSerializer<>(objectMapper, Tenant.class))),
                 "systemSettings", defaults.entryTtl(Duration.ofMinutes(15)),
                 "stockSummary", defaults.entryTtl(Duration.ofMinutes(5)),
                 "dashboard", defaults.entryTtl(Duration.ofMinutes(5)));

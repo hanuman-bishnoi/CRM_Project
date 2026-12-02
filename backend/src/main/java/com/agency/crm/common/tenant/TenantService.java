@@ -23,7 +23,7 @@ public class TenantService {
                 .orElseThrow(() -> new NotFoundException("Tenant", id));
     }
 
-    @Cacheable(cacheNames = "tenantByCode", key = "#code")
+    @Cacheable(cacheNames = "tenantByCode", key = "#code", unless = "#result == null")
     public Optional<Tenant> findByCode(String code) {
         return tenantRepository.findByCodeIgnoreCaseAndDeletedAtIsNull(code);
     }

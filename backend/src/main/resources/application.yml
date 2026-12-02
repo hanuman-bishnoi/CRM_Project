@@ -96,6 +96,10 @@ springdoc:
     tags-sorter: alpha
 
 crm:
+  bootstrap:
+    admin-email: ${CRM_BOOTSTRAP_ADMIN_EMAIL:}
+    admin-phone: ${CRM_BOOTSTRAP_ADMIN_PHONE:}
+    admin-password: ${CRM_BOOTSTRAP_ADMIN_PASSWORD:}
   tenant:
     # Multi-tenant: discriminator column `tenant_id` on every table.
     # Resolution order: JWT claim -> X-Tenant header (login only) -> subdomain -> default.
@@ -141,6 +145,10 @@ crm:
     turn-static-secret: ${RTC_TURN_SECRET:dev-turn-secret}
     credential-ttl-seconds: 3600
   jobs:
+    enabled: ${CRM_JOBS_ENABLED:true}
+    zone: ${CRM_JOBS_ZONE:Asia/Kolkata}
+    reminder-cron: "0 * * * * *"
+    daily-operations-cron: "0 0 5 * * *"
     refill-lead-days: 3
     mis-snapshot-cron: "0 15 23 * * *"
     refill-task-cron: "0 0 7 * * *"
