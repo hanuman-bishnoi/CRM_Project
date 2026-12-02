@@ -79,6 +79,10 @@ public class Coupon extends TenantEntity {
         if (orderValue.compareTo(minOrderValue) < 0) {
             return BigDecimal.ZERO;
         }
+        return discountForEligibleSubtotal(orderValue);
+    }
+
+    public BigDecimal discountForEligibleSubtotal(BigDecimal orderValue) {
         BigDecimal discount = discountType == DiscountType.PERCENT
                 ? orderValue.multiply(discountValue)
                         .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP)

@@ -1,0 +1,6 @@
+target
+data
+logs
+.env
+.env.*
+*.log

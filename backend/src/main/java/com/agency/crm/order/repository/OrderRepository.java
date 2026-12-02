@@ -29,6 +29,19 @@ public interface OrderRepository extends JpaRepository<Order, Long>,
     long countByPatientIdAndDeletedAtIsNull(Long patientId);
 
     @Query("""
+            select count(o) from Order o where o.patientId = :patientId and o.couponId = :couponId
+            and o.deletedAt is null
+            """)
+    long countCouponRedemptions(@Param("patientId") Long patientId, @Param("couponId") Long couponId);
+
+    @Query("""
+            select count(o) from Order o where o.patientId = :patientId and o.deletedAt is null
+              and o.status <> :cancelled and o.id <> :excludedOrderId
+            """)
+    long countPriorOrders(@Param("patientId") Long patientId, @Param("cancelled") Order.Status cancelled,
+                          @Param("excludedOrderId") Long excludedOrderId);
+
+    @Query("""
            select count(o) from Order o
            where o.deletedAt is null and o.createdAt between :from and :to
            """)

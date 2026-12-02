@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8" />
+    <title>Stock summary</title>
+    <style>
+        @page { size: A4 landscape; }
+        body { font-family: sans-serif; font-size: 9pt; }
+        table { border-collapse: collapse; width: 100%; }
+        th, td { padding: 5px; text-align: left; border-bottom: 1px solid #d5dce3; }
+        th { background: #e8edf4; }
+    </style>
+</head>
+<body>
+<h1>Stock summary</h1>
+<p th:text="${date}">Report date</p>
+<table>
+    <thead>
+    <tr><th>SKU</th><th>Medicine</th><th>Available</th><th>Reserved</th><th>Sellable</th>
+        <th>Cost value</th><th>Expiry 30d</th><th>Expiry 60d</th><th>Expiry 90d</th><th>Status</th></tr>
+    </thead>
+    <tbody>
+    <tr th:each="item : ${items}">
+        <td th:text="${item.sku()}"></td><td th:text="${item.brandName()}"></td>
+        <td th:text="${item.totalAvailable()}"></td><td th:text="${item.totalReserved()}"></td>
+        <td th:text="${item.totalSellable()}"></td><td th:text="${item.stockValueAtCost()}"></td>
+        <td th:text="${item.qtyExpiring30d()}"></td><td th:text="${item.qtyExpiring60d()}"></td>
+        <td th:text="${item.qtyExpiring90d()}"></td><td th:text="${item.stockStatus()}"></td>
+    </tr>
+    </tbody>
+</table>
+</body>
+</html>

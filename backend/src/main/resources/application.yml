@@ -58,6 +58,17 @@ spring:
     scheduling:
       pool:
         size: 4
+  mail:
+    host: ${CRM_SMTP_HOST:localhost}
+    port: ${CRM_SMTP_PORT:587}
+    username: ${CRM_SMTP_USERNAME:}
+    password: ${CRM_SMTP_PASSWORD:}
+    properties:
+      mail.smtp.auth: ${CRM_SMTP_AUTH:true}
+      mail.smtp.starttls.enable: ${CRM_SMTP_STARTTLS:true}
+      mail.smtp.connectiontimeout: 5000
+      mail.smtp.timeout: 5000
+      mail.smtp.writetimeout: 5000
 
 server:
   port: ${SERVER_PORT:8080}
@@ -85,6 +96,8 @@ management:
   health:
     redis:
       enabled: true
+    mail:
+      enabled: ${CRM_PASSWORD_RESET_EMAIL_ENABLED:false}
 
 springdoc:
   api-docs:
@@ -96,6 +109,10 @@ springdoc:
     tags-sorter: alpha
 
 crm:
+  password-reset:
+    delivery-enabled: ${CRM_PASSWORD_RESET_EMAIL_ENABLED:false}
+    url: ${CRM_PASSWORD_RESET_URL:}
+    from: ${CRM_PASSWORD_RESET_FROM:}
   bootstrap:
     admin-email: ${CRM_BOOTSTRAP_ADMIN_EMAIL:}
     admin-phone: ${CRM_BOOTSTRAP_ADMIN_PHONE:}
@@ -142,7 +159,7 @@ crm:
   rtc:
     stun-urls: ${RTC_STUN_URLS:stun:localhost:3478}
     turn-urls: ${RTC_TURN_URLS:turn:localhost:3478?transport=udp}
-    turn-static-secret: ${RTC_TURN_SECRET:dev-turn-secret}
+    turn-static-secret: ${RTC_TURN_SECRET:}
     credential-ttl-seconds: 3600
   jobs:
     enabled: ${CRM_JOBS_ENABLED:true}
@@ -150,7 +167,7 @@ crm:
     reminder-cron: "0 * * * * *"
     daily-operations-cron: "0 0 5 * * *"
     refill-lead-days: 3
-    mis-snapshot-cron: "0 15 23 * * *"
+    mis-snapshot-cron: "0 15 5 * * *"
     refill-task-cron: "0 0 7 * * *"
     expiry-alert-cron: "0 30 7 * * *"
     celebration-cron: "0 0 9 * * *"

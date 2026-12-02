@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8" />
+    <title>Daily MIS</title>
+    <style>
+        body { font-family: sans-serif; font-size: 11pt; }
+        table { border-collapse: collapse; width: 100%; }
+        th, td { padding: 4px 8px; text-align: left; border-bottom: 1px solid #d5dce3; }
+        th { background: #e8edf4; }
+    </style>
+</head>
+<body>
+<h1>Daily MIS</h1>
+<p th:text="${date}">Report date</p>
+<table>
+    <thead><tr><th>Metric</th><th>Value</th></tr></thead>
+    <tbody>
+    <tr th:each="entry : ${metrics}">
+        <td th:text="${entry.key}">Metric</td><td th:text="${entry.value}">Value</td>
+    </tr>
+    </tbody>
+</table>
+</body>
+</html>

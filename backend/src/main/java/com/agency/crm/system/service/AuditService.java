@@ -138,7 +138,27 @@ public class AuditService {
     @Transactional(readOnly = true)
     public Page<AuditLog> search(String entity, Long userId, AuditLog.Action action,
                                  Instant from, Instant to, boolean sensitiveOnly, Pageable pageable) {
-        return auditLogRepository.search(entity, userId, action, from, to, sensitiveOnly, pageable);
+        org.springframework.data.jpa.domain.Specification<AuditLog> filter =
+                (root, query, cb) -> cb.isNull(root.get("deletedAt"));
+        if (entity != null && !entity.isBlank()) {
+            filter = filter.and((root, query, cb) -> cb.equal(root.get("entity"), entity));
+        }
+        if (userId != null) {
+            filter = filter.and((root, query, cb) -> cb.equal(root.get("userId"), userId));
+        }
+        if (action != null) {
+            filter = filter.and((root, query, cb) -> cb.equal(root.get("action"), action));
+        }
+        if (from != null) {
+            filter = filter.and((root, query, cb) -> cb.greaterThanOrEqualTo(root.get("createdAt"), from));
+        }
+        if (to != null) {
+            filter = filter.and((root, query, cb) -> cb.lessThanOrEqualTo(root.get("createdAt"), to));
+        }
+        if (sensitiveOnly) {
+            filter = filter.and((root, query, cb) -> cb.isTrue(root.get("sensitive")));
+        }
+        return auditLogRepository.findAll(filter, pageable);
     }
 
     @Transactional(readOnly = true)
@@ -148,8 +168,8 @@ public class AuditService {
 
     /** Access trail for one patient: who read their health data and when. */
     @Transactional(readOnly = true)
-    public List<AuditLog> patientAccessTrail(Long patientId) {
-        return auditLogRepository.findAccessTrail(
-                List.of("Patient", "PatientCondition", "PatientAllergy", "Prescription"), patientId);
+    public Page<AuditLog> patientAccessTrail(Long patientId, Pageable pageable) {
+        return auditLogRepository.findAccessTrail(patientId,
+                List.of(AuditLog.Action.VIEW_SENSITIVE, AuditLog.Action.DOWNLOAD), pageable);
     }
 }

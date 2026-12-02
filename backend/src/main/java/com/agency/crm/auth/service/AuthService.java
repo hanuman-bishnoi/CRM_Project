@@ -74,6 +74,7 @@ public class AuthService {
     private final TotpService totpService;
     private final AuditService auditService;
     private final CrmProperties properties;
+    private final org.springframework.context.ApplicationEventPublisher events;
 
     // ------------------------------------------------------------------ login
 
@@ -330,8 +331,11 @@ public class AuthService {
 
         auditService.record("User", user.getId(), AuditLog.Action.PASSWORD_RESET,
                 "Password reset link requested");
+        events.publishEvent(new PasswordResetRequested(user.getId(), user.getEmail(), rawToken));
         return Optional.of(rawToken);
     }
+
+    record PasswordResetRequested(Long userId, String email, String token) {}
 
     @Transactional
     public void resetPassword(ResetPasswordRequest request) {

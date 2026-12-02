@@ -34,6 +34,7 @@ import com.agency.crm.order.entity.Order;
 import com.agency.crm.order.entity.OrderInvoice;
 import com.agency.crm.order.entity.OrderItem;
 import com.agency.crm.order.event.OrderDeliveredEvent;
+import com.agency.crm.support.service.ControlledDrugRegisterService;
 import com.agency.crm.order.entity.OrderPayment;
 import com.agency.crm.order.entity.OrderStatusHistory;
 import com.agency.crm.order.repository.CouponRepository;
@@ -121,6 +122,7 @@ public class OrderService {
     private final NotificationService notificationService;
     private final AuditService auditService;
     private final ApplicationEventPublisher events;
+    private final ControlledDrugRegisterService controlledDrugRegister;
 
     // ------------------------------------------------------------- preview
 
@@ -133,6 +135,7 @@ public class OrderService {
         BigDecimal subtotal = BigDecimal.ZERO;
         BigDecimal tax = BigDecimal.ZERO;
         boolean requiresPrescription = false;
+        Map<Long, BigDecimal> medicineSubtotals = new java.util.HashMap<>();
 
         for (OrderItemRequest item : request.items()) {
             Medicine medicine = medicineService.getEntity(item.medicineId());
@@ -145,6 +148,7 @@ public class OrderService {
             GstCalculator.TaxSplit split = GstCalculator.split(taxable, medicine.getGstRate(), interstate);
 
             subtotal = subtotal.add(taxable);
+            medicineSubtotals.merge(medicine.getId(), taxable, BigDecimal::add);
             tax = tax.add(split.totalTax());
             requiresPrescription = requiresPrescription || medicine.requiresPrescription();
 
@@ -161,7 +165,8 @@ public class OrderService {
                 request.prescriptionId(), request.items().stream().map(OrderItemRequest::medicineId).toList());
 
         BigDecimal discount = MoneyUtil.nullSafe(request.discount());
-        BigDecimal couponDiscount = resolveCoupon(request.couponCode(), subtotal)
+        BigDecimal couponDiscount = resolveCoupon(request.couponCode(), subtotal, medicineSubtotals,
+                patient.getId(), parseOrderType(request.orderType()), 0L, false)
                 .map(applied -> applied.discount())
                 .orElse(BigDecimal.ZERO);
         BigDecimal deliveryFee = resolveDeliveryFee(request.deliveryFee(), subtotal);
@@ -324,8 +329,11 @@ public class OrderService {
         BigDecimal discount = MoneyUtil.nullSafe(requestedDiscount);
         BigDecimal deliveryFee = resolveDeliveryFee(requestedDeliveryFee, subtotal);
 
-        BigDecimal couponDiscount = BigDecimal.ZERO;
-        Optional<AppliedCoupon> coupon = resolveCoupon(couponCode, subtotal);
+        Map<Long, BigDecimal> medicineSubtotals = new java.util.HashMap<>();
+        items.forEach(item -> medicineSubtotals.merge(item.getMedicineId(), item.getTaxableAmount(), BigDecimal::add));
+        BigDecimal couponDiscount = MoneyUtil.nullSafe(order.getCouponDiscount());
+        Optional<AppliedCoupon> coupon = resolveCoupon(couponCode, subtotal, medicineSubtotals,
+                order.getPatientId(), order.getOrderType(), order.getId(), true);
         if (coupon.isPresent()) {
             couponDiscount = coupon.get().discount();
             order.setCouponId(coupon.get().coupon().getId());
@@ -355,24 +363,45 @@ public class OrderService {
     private record AppliedCoupon(Coupon coupon, BigDecimal discount) {
     }
 
-    private Optional<AppliedCoupon> resolveCoupon(String code, BigDecimal orderValue) {
+    private Optional<AppliedCoupon> resolveCoupon(String code, BigDecimal orderValue,
+            Map<Long, BigDecimal> medicineSubtotals, Long patientId, Order.OrderType orderType,
+            Long excludedOrderId, boolean redeem) {
         if (code == null || code.isBlank()) {
             return Optional.empty();
         }
-        Coupon coupon = couponRepository.findByCodeIgnoreCaseAndDeletedAtIsNull(code.trim())
+        Coupon coupon = (redeem ? couponRepository.findForRedemption(code.trim())
+                : couponRepository.findByCodeIgnoreCaseAndDeletedAtIsNull(code.trim()))
                 .orElseThrow(() -> new BusinessRuleException("COUPON_INVALID",
                         "Coupon " + code + " is not valid"));
         if (!coupon.isUsableOn(LocalDate.now())) {
             throw new BusinessRuleException("COUPON_EXPIRED",
                     "Coupon " + coupon.getCode() + " is not usable today");
         }
-        BigDecimal discount = coupon.discountFor(orderValue);
-        if (discount.signum() == 0) {
+        if (coupon.getUsageLimitPerPatient() > 0
+                && orderRepository.countCouponRedemptions(patientId, coupon.getId()) >= coupon.getUsageLimitPerPatient()) {
+            throw new BusinessRuleException("COUPON_PATIENT_LIMIT", "This patient has reached the coupon usage limit");
+        }
+        if (orderValue.compareTo(coupon.getMinOrderValue()) < 0) {
             throw new BusinessRuleException("COUPON_MIN_VALUE",
                     "This coupon needs a minimum order of INR "
                             + MoneyUtil.formatIndian(coupon.getMinOrderValue()));
         }
-        return Optional.of(new AppliedCoupon(coupon, discount));
+        BigDecimal eligible = switch (coupon.getAppliesTo()) {
+            case ALL -> orderValue;
+            case REFILL -> orderType == Order.OrderType.REFILL ? orderValue : BigDecimal.ZERO;
+            case FIRST_ORDER -> orderRepository.countPriorOrders(patientId, Order.Status.CANCELLED, excludedOrderId) == 0
+                    ? orderValue : BigDecimal.ZERO;
+            case MEDICINE -> Optional.ofNullable(coupon.getAppliesRefId()).map(medicineSubtotals::get)
+                    .orElse(BigDecimal.ZERO);
+            case CATEGORY -> medicineSubtotals.entrySet().stream()
+                    .filter(entry -> coupon.getAppliesRefId() != null
+                            && coupon.getAppliesRefId().equals(medicineService.getEntity(entry.getKey()).getCategoryId()))
+                    .map(Map.Entry::getValue).reduce(BigDecimal.ZERO, BigDecimal::add);
+        };
+        if (eligible.signum() <= 0) {
+            throw new BusinessRuleException("COUPON_NOT_APPLICABLE", "This order does not qualify for the coupon");
+        }
+        return Optional.of(new AppliedCoupon(coupon, coupon.discountForEligibleSubtotal(eligible)));
     }
 
     private BigDecimal resolveDeliveryFee(BigDecimal requested, BigDecimal subtotal) {
@@ -531,7 +560,8 @@ public class OrderService {
             return;
         }
         ensureStockReserved(order);
-        for (OrderItem item : items(order.getId())) {
+        List<OrderItem> dispatchItems = items(order.getId());
+        for (OrderItem item : dispatchItems) {
             if (item.getBatchId() == null) {
                 throw new BusinessRuleException("BATCH_MISSING",
                         item.getMedicineName() + " has no batch allocated");
@@ -539,6 +569,7 @@ public class OrderService {
             stockService.deduct(item.getBatchId(), item.getQuantity(), "ORDER", order.getId(),
                     "Dispatched with order " + order.getOrderNo());
         }
+        controlledDrugRegister.recordDispatch(order, dispatchItems);
         order.setStockDeducted(true);
     }
 

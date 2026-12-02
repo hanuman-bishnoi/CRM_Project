@@ -33,30 +33,31 @@ public interface EmployeeRepository extends JpaRepository<Employee, Long>,
     /** Birthdays today, used by the celebration job. Year is never exposed. */
     @Query(value = """
            select * from employees e
-           where e.deleted_at is null and e.status = 'ACTIVE' and e.date_of_birth is not null
+           where e.tenant_id = :tenantId and e.deleted_at is null and e.status = 'ACTIVE' and e.date_of_birth is not null
              and extract(month from e.date_of_birth) = :month
              and extract(day from e.date_of_birth) = :day
            """, nativeQuery = true)
-    List<Employee> findBirthdaysOn(@Param("month") int month, @Param("day") int day);
+    List<Employee> findBirthdaysOn(@Param("tenantId") long tenantId,
+                                   @Param("month") int month, @Param("day") int day);
 
     @Query(value = """
            select * from employees e
-           where e.deleted_at is null and e.status = 'ACTIVE'
+           where e.tenant_id = :tenantId and e.deleted_at is null and e.status = 'ACTIVE'
              and extract(month from e.joined_on) = :month
              and extract(day from e.joined_on) = :day
              and e.joined_on < :today
            """, nativeQuery = true)
-    List<Employee> findWorkAnniversariesOn(@Param("month") int month,
+    List<Employee> findWorkAnniversariesOn(@Param("tenantId") long tenantId, @Param("month") int month,
                                            @Param("day") int day,
                                            @Param("today") java.time.LocalDate today);
 
     @Query(value = """
            select * from employees e
-           where e.deleted_at is null and e.status = 'ACTIVE' and e.date_of_birth is not null
+           where e.tenant_id = :tenantId and e.deleted_at is null and e.status = 'ACTIVE' and e.date_of_birth is not null
              and extract(month from e.date_of_birth) = :month
            order by extract(day from e.date_of_birth)
            """, nativeQuery = true)
-    List<Employee> findBirthdaysInMonth(@Param("month") int month);
+    List<Employee> findBirthdaysInMonth(@Param("tenantId") long tenantId, @Param("month") int month);
 
     @Query("select e.id from Employee e where e.deletedAt is null and e.status = :status")
     List<Long> findIdsByStatus(@Param("status") Employee.Status status);

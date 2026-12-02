@@ -1,0 +1,101 @@
+name: agency-crm
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: crm
+      POSTGRES_USER: crm
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crm -d crm"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    restart: unless-stopped
+
+  backend:
+    build: ./backend
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
+      DB_URL: jdbc:postgresql://postgres:5432/crm
+      DB_USER: crm
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      CRYPTO_AES_KEY: ${CRYPTO_AES_KEY:?Set CRYPTO_AES_KEY in .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:3000}
+      STORAGE_ROOT: /data/crm-files
+      CRM_BOOTSTRAP_ADMIN_EMAIL: ${CRM_BOOTSTRAP_ADMIN_EMAIL:-}
+      CRM_BOOTSTRAP_ADMIN_PHONE: ${CRM_BOOTSTRAP_ADMIN_PHONE:-}
+      CRM_BOOTSTRAP_ADMIN_PASSWORD: ${CRM_BOOTSTRAP_ADMIN_PASSWORD:-}
+      CRM_PASSWORD_RESET_EMAIL_ENABLED: ${CRM_PASSWORD_RESET_EMAIL_ENABLED:-false}
+      CRM_PASSWORD_RESET_URL: ${CRM_PASSWORD_RESET_URL:-}
+      CRM_PASSWORD_RESET_FROM: ${CRM_PASSWORD_RESET_FROM:-}
+      CRM_SMTP_HOST: ${CRM_SMTP_HOST:-localhost}
+      CRM_SMTP_PORT: ${CRM_SMTP_PORT:-587}
+      CRM_SMTP_USERNAME: ${CRM_SMTP_USERNAME:-}
+      CRM_SMTP_PASSWORD: ${CRM_SMTP_PASSWORD:-}
+      CRM_SMTP_AUTH: ${CRM_SMTP_AUTH:-true}
+      CRM_SMTP_STARTTLS: ${CRM_SMTP_STARTTLS:-true}
+      RTC_STUN_URLS: ${RTC_STUN_URLS:-stun:localhost:3478}
+      RTC_TURN_URLS: ${RTC_TURN_URLS:-turn:localhost:3478?transport=udp}
+      RTC_TURN_SECRET: ${RTC_TURN_SECRET:-}
+    ports:
+      - "127.0.0.1:${CRM_HTTP_PORT:-8080}:8080"
+    volumes:
+      - crm-files:/data/crm-files
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:alpine
+    profiles: ["proxy"]
+    ports:
+      - "${CRM_PROXY_HTTP_PORT:-8081}:80"
+    volumes:
+      - ./infra/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on: [backend]
+    restart: unless-stopped
+
+  coturn:
+    image: coturn/coturn:4.6.3
+    profiles: ["turn"]
+    ports:
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      - "49160-49200:49160-49200/udp"
+    entrypoint: ["turnserver"]
+    command:
+      - "--config=/etc/coturn/turnserver.conf"
+      - "--realm=${RTC_TURN_REALM:-crm.local}"
+      - "--static-auth-secret=${RTC_TURN_SECRET:-}"
+      - "--external-ip=${RTC_TURN_EXTERNAL_IP:-127.0.0.1}"
+    volumes:
+      - ./infra/coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  redis-data:
+  crm-files:

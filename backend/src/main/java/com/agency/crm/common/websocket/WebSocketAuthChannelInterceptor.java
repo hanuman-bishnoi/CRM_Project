@@ -20,6 +20,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.Optional;
 import java.util.Set;
+import java.time.Instant;
 
 /**
  * WebSocket security (blueprint 7.9): the JWT is checked on CONNECT, the
@@ -46,9 +47,9 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
         }
 
         switch (accessor.getCommand()) {
-            case CONNECT -> authenticate(accessor);
+            case CONNECT, STOMP -> authenticate(accessor);
             case SUBSCRIBE -> authoriseDestination(accessor, accessor.getDestination());
-            case SEND -> authoriseDestination(accessor, accessor.getDestination());
+            case SEND -> throw new IllegalArgumentException("Client messages use the authenticated HTTP API");
             default -> { /* DISCONNECT, ACK and heartbeats need no checks */ }
         }
         return message;
@@ -73,6 +74,9 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
         if (tokenStore.isAccessTokenBlacklisted(claims.getId())) {
             throw new IllegalArgumentException("WebSocket token has been revoked");
         }
+        if (Boolean.TRUE.equals(claims.get(JwtService.CLAIM_MUST_CHANGE_PASSWORD, Boolean.class))) {
+            throw new IllegalArgumentException("Change the initial password before connecting");
+        }
 
         Long roleId = numeric(claims.get(JwtService.CLAIM_ROLE_ID));
         Set<String> permissions = roleId == null ? Set.of() : permissionCache.getPermissions(roleId);
@@ -92,23 +96,29 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
                 .tokenId(claims.getId())
                 .build();
 
-        accessor.setUser(new UsernamePasswordAuthenticationToken(
-                principal, null, principal.getAuthorities()));
+        accessor.setUser(new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()) {
+            @Override
+            public String getName() {
+                return principal.getId().toString();
+            }
+        });
         accessor.getSessionAttributes().put("tenantId", principal.getTenantId());
         accessor.getSessionAttributes().put("userId", principal.getId());
+        accessor.getSessionAttributes().put("expiresAt", claims.getExpiration().toInstant());
         log.debug("WebSocket connected: user {} tenant {}", principal.getId(), principal.getTenantId());
     }
 
     private void authoriseDestination(StompHeaderAccessor accessor, String destination) {
-        if (destination == null) {
-            return;
-        }
         UserPrincipal principal = principalOf(accessor);
-        if (principal == null) {
+        Object expiresAt = accessor.getSessionAttributes() == null ? null : accessor.getSessionAttributes().get("expiresAt");
+        if (principal == null || !(expiresAt instanceof Instant expiry) || !expiry.isAfter(Instant.now())
+                || tokenStore.isAccessTokenBlacklisted(principal.getTokenId())) {
             throw new IllegalArgumentException("Not authenticated on this WebSocket session");
         }
-
-        if (destination.startsWith(ROOM_TOPIC_PREFIX)) {
+        if (destination == null) {
+            throw new IllegalArgumentException("A subscription destination is required");
+        }
+        if (destination.startsWith(ROOM_TOPIC_PREFIX) && principal.hasPermission("CHAT_VIEW")) {
             Long roomId = parseRoomId(destination.substring(ROOM_TOPIC_PREFIX.length()));
             if (roomId == null) {
                 throw new IllegalArgumentException("Malformed room destination: " + destination);
@@ -118,12 +128,22 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
                     throw new IllegalArgumentException("Not a member of room " + roomId);
                 }
             });
+            return;
         }
-        // /user/** destinations are already scoped to the authenticated user by Spring.
+        boolean allowed = switch (destination) {
+            case "/user/queue/notifications" -> principal.hasPermission("NOTIFICATION_VIEW");
+            case "/user/queue/chat" -> principal.hasPermission("CHAT_VIEW");
+            case "/user/queue/signal" -> principal.hasPermission("RTC_CALL_HISTORY")
+                    || principal.hasPermission("RTC_CALL_START");
+            default -> false;
+        };
+        if (!allowed) {
+            throw new IllegalArgumentException("This subscription is unavailable");
+        }
     }
 
     private Long parseRoomId(String raw) {
-        String head = raw.split("/")[0];
+        String head = raw.split("/", -1)[0];
         try {
             return Long.parseLong(head);
         } catch (NumberFormatException ex) {

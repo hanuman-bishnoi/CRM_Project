@@ -1,6 +1,8 @@
 package com.agency.crm.inventory.web;
 
 import com.agency.crm.common.excel.ExcelService;
+import com.agency.crm.common.exception.BusinessRuleException;
+import com.agency.crm.common.pdf.PdfService;
 import com.agency.crm.common.web.ActionResponse;
 import com.agency.crm.common.web.PageResponse;
 import com.agency.crm.inventory.dto.InventoryDtos.AdjustmentRequest;
@@ -35,6 +37,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/v1/inventory")
@@ -45,6 +48,7 @@ public class InventoryController {
     private final StockService stockService;
     private final ExcelService excelService;
     private final AuditService auditService;
+    private final PdfService pdfService;
 
     @GetMapping("/summary")
     @PreAuthorize("hasAuthority('INVENTORY_VIEW')")
@@ -77,6 +81,22 @@ public class InventoryController {
     @Operation(summary = "Medicines with stock expiring within 90 days")
     public List<StockSummaryItem> nearExpiry() {
         return stockService.nearExpiry();
+    }
+
+    @GetMapping("/summary/pdf")
+    @PreAuthorize("hasAuthority('INVENTORY_EXPORT')")
+    public ResponseEntity<byte[]> exportPdf(@RequestParam(required = false) String query,
+            @RequestParam(required = false) Long categoryId, @RequestParam(required = false) String stockStatus) {
+        var page = stockService.summary(query, categoryId, stockStatus, PageRequest.of(0, 1_000));
+        if (page.getTotalElements() > 1_000) {
+            throw new BusinessRuleException("STOCK_PDF_LIMIT", "Use a category or search filter for PDF export");
+        }
+        LocalDate date = LocalDate.now();
+        byte[] content = pdfService.render("stock-summary", Map.of("date", date, "items", page.getContent()));
+        auditService.record("Inventory", null, AuditLog.Action.EXPORT, "Exported stock summary PDF");
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_PDF)
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename("stock-summary-" + date + ".pdf").build().toString()).body(content);
     }
 
     @GetMapping("/batches/expiring")
