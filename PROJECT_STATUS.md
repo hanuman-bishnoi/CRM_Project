@@ -47,7 +47,8 @@ To start locally, configure the documented environment variables and run `docker
 - Docker smoke checks verified asset double-assignment protection, return and acknowledgement, announcement reads, new policy version acknowledgement and celebration notification deduplication.
 - Maven integration checks verified STOMP authentication, message delivery, room isolation, message idempotency, saved report visibility, asset double-assignment protection, Schedule H1 dispatch and internal call decline.
 - The release build passed all nine Maven tests against PostgreSQL and Redis. These included consultation booking, overlapping appointment rejection, a single-use patient link, guest signaling, encrypted notes and doctor-only note access. Flyway applied all 31 migrations in a fresh test database.
-- Docker Compose configuration validation passed with the optional Nginx and coturn profiles enabled.
+- The packaged backend started from a clean Docker Compose build, and Actuator reported PostgreSQL and Redis healthy. Compose configuration validation also passed with the optional Nginx and coturn profiles enabled.
+- The packaged backend upgraded an existing v26 database to v31 and preserved its administrator. The backup script passed Bash syntax validation.
 
 ## 5. Production acceptance still pending
 
