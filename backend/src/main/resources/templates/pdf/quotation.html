@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8"/>
+    <title>Quotation</title>
+    <style>
+        @page { size: A4; margin: 15mm 12mm; }
+        body { font-family: Helvetica, Arial, sans-serif; font-size: 10px; color: #0F172A; }
+        h1 { font-size: 16px; margin: 0 0 2px 0; }
+        .muted { color: #475569; }
+        .head { border-bottom: 2px solid #0F766E; padding-bottom: 8px; margin-bottom: 10px; }
+        .title { font-size: 13px; font-weight: bold; letter-spacing: 1px; margin: 8px 0; }
+        table { width: 100%; border-collapse: collapse; }
+        .meta td { padding: 2px 0; vertical-align: top; }
+        .meta .l { color: #475569; width: 20%; }
+        table.items { margin-top: 10px; }
+        table.items th { background: #F1F5F9; border: 1px solid #E2E8F0; padding: 5px; text-align: left; }
+        table.items td { border: 1px solid #E2E8F0; padding: 4px 5px; }
+        .num { text-align: right; font-family: "Courier New", monospace; }
+        .totals { margin-top: 8px; width: 45%; margin-left: 55%; }
+        .totals td { padding: 3px 5px; }
+        .totals .grand td { font-weight: bold; background: #CCFBF1; border-top: 1px solid #0F766E; }
+        .words { margin-top: 8px; font-size: 9px; }
+        .terms { margin-top: 14px; font-size: 9px; color: #475569; white-space: pre-line; }
+        .sign { margin-top: 28px; text-align: right; font-size: 9px; }
+    </style>
+</head>
+<body>
+<div class="head">
+    <h1 th:text="${sellerName}">Seller</h1>
+    <div class="muted" th:text="${sellerAddress}">Address</div>
+    <div class="muted" th:if="${sellerGstin}">GSTIN: <span th:text="${sellerGstin}">-</span></div>
+</div>
+
+<div class="title">QUOTATION</div>
+
+<table class="meta">
+    <tr>
+        <td class="l">Quotation no</td><td><strong th:text="${quotationNo}">QTN</strong></td>
+        <td class="l">Date</td><td th:text="${quoteDate}">date</td>
+    </tr>
+    <tr>
+        <td class="l">Prepared for</td><td><strong th:text="${customerName}">Customer</strong></td>
+        <td class="l">Valid till</td><td th:text="${validTill}">date</td>
+    </tr>
+    <tr>
+        <td class="l">Address</td><td th:text="${customerAddress} ?: '-'">-</td>
+        <td class="l">Phone</td><td th:text="${customerPhone}">-</td>
+    </tr>
+    <tr th:if="${customerGstin}">
+        <td class="l">GSTIN</td><td th:text="${customerGstin}">-</td><td></td><td></td>
+    </tr>
+</table>
+
+<table class="items">
+    <tr>
+        <th style="width: 4%;">#</th>
+        <th style="width: 30%;">Description</th>
+        <th style="width: 8%;">HSN/SAC</th>
+        <th style="width: 7%;" class="num">Qty</th>
+        <th style="width: 11%;" class="num">Rate</th>
+        <th style="width: 7%;" class="num">Disc %</th>
+        <th style="width: 6%;" class="num">GST %</th>
+        <th style="width: 11%;" class="num">Tax</th>
+        <th style="width: 13%;" class="num">Amount</th>
+    </tr>
+    <tr th:each="item : ${items}">
+        <td th:text="${item.srNo}">1</td>
+        <td th:text="${item.description}">Item</td>
+        <td th:text="${item.hsnSac}">-</td>
+        <td class="num"><span th:text="${item.quantity}">1</span> <span th:text="${item.unit}">NOS</span></td>
+        <td class="num" th:text="${item.unitPrice}">0.00</td>
+        <td class="num" th:text="${item.discountPercent}">0</td>
+        <td class="num" th:text="${item.gstRate}">0</td>
+        <td class="num" th:text="${item.taxAmount}">0.00</td>
+        <td class="num" th:text="${item.lineTotal}">0.00</td>
+    </tr>
+</table>
+
+<table class="totals">
+    <tr><td>Subtotal</td><td class="num" th:text="${subtotal}">0.00</td></tr>
+    <tr><td>Discount</td><td class="num" th:text="'-' + ${discount}">0.00</td></tr>
+    <tr><td>Tax</td><td class="num" th:text="${tax}">0.00</td></tr>
+    <tr class="grand"><td>Total (INR)</td><td class="num" th:text="${total}">0.00</td></tr>
+</table>
+
+<div class="words"><span class="muted">Amount in words:</span> <span th:text="${totalWords}">words</span></div>
+
+<div class="terms" th:if="${terms}">
+    <strong>Terms and conditions</strong><br/>
+    <span th:text="${terms}">Terms</span>
+</div>
+
+<div class="sign">
+    Prepared by <strong th:text="${preparedBy}">-</strong><br/>
+    For <strong th:text="${sellerName}">Seller</strong>
+</div>
+</body>
+</html>
