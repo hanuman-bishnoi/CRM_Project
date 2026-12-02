@@ -33,6 +33,7 @@ import com.agency.crm.order.entity.Coupon;
 import com.agency.crm.order.entity.Order;
 import com.agency.crm.order.entity.OrderInvoice;
 import com.agency.crm.order.entity.OrderItem;
+import com.agency.crm.order.event.OrderDeliveredEvent;
 import com.agency.crm.order.entity.OrderPayment;
 import com.agency.crm.order.entity.OrderStatusHistory;
 import com.agency.crm.order.repository.CouponRepository;
@@ -57,6 +58,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -118,6 +120,7 @@ public class OrderService {
     private final SettingsService settingsService;
     private final NotificationService notificationService;
     private final AuditService auditService;
+    private final ApplicationEventPublisher events;
 
     // ------------------------------------------------------------- preview
 
@@ -424,6 +427,10 @@ public class OrderService {
                 SecurityUtils.currentUserId(), request.note()));
 
         notifyStatusChange(saved, target);
+        if (target == Order.Status.DELIVERED) {
+            events.publishEvent(new OrderDeliveredEvent(saved.getId(), saved.getPatientId(),
+                    saved.getDeliveredAt().atZone(java.time.ZoneId.systemDefault()).toLocalDate()));
+        }
         auditService.record("Order", id, AuditLog.Action.STATUS_CHANGE,
                 "%s -> %s%s".formatted(current, target,
                         request.note() == null ? "" : ": " + request.note()));
