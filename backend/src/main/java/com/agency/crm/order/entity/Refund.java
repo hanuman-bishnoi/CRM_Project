@@ -8,9 +8,12 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.Table;
 import lombok.Getter;
 import lombok.Setter;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 
 @Entity
 @Table(name = "refunds")
@@ -80,4 +83,10 @@ public class Refund extends TenantEntity {
     /** True when the returned goods were put back into sellable stock. */
     @Column(name = "restock", nullable = false)
     private boolean restock = false;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "return_lines", columnDefinition = "jsonb")
+    private List<ReturnedLine> returnLines;
+
+    public record ReturnedLine(Long orderItemId, int quantity) {}
 }

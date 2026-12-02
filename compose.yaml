@@ -68,6 +68,14 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  frontend:
+    build: ./frontend
+    profiles: ["ui"]
+    ports:
+      - "127.0.0.1:${CRM_UI_PORT:-5173}:80"
+    depends_on: [backend]
+    restart: unless-stopped
+
   nginx:
     image: nginx:alpine
     profiles: ["proxy"]

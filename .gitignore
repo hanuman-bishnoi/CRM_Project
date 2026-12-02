@@ -1,6 +1,9 @@
 # Build
 target/
 build/
+frontend/dist/
+frontend/node_modules/
+frontend/.npm-cache/
 *.class
 *.jar
 !.mvn/wrapper/maven-wrapper.jar

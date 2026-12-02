@@ -20,7 +20,6 @@ import com.agency.crm.system.entity.AuditLog;
 import com.agency.crm.system.service.AuditService;
 import com.agency.crm.system.service.DocumentNumberService;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -38,7 +37,6 @@ import java.util.List;
  */
 @Service
 @RequiredArgsConstructor
-@Slf4j
 @Transactional(readOnly = true)
 public class RefundService {
 
@@ -53,17 +51,8 @@ public class RefundService {
 
     @Transactional
     public RefundResponse request(Long orderId, RefundRequest request) {
-        Order order = orderService.requireOrder(orderId);
-
-        BigDecimal alreadyRefunded = refundRepository.totalForOrder(orderId,
-                List.of(Refund.Status.APPROVED, Refund.Status.PROCESSED));
-        BigDecimal refundable = order.getPaidAmount().subtract(alreadyRefunded);
-
-        if (request.amount().compareTo(refundable) > 0) {
-            throw new BusinessRuleException("REFUND_TOO_HIGH",
-                    "At most INR %s can be refunded on this order"
-                            .formatted(MoneyUtil.formatIndian(refundable)));
-        }
+        Order order = lockOrder(orderId);
+        checkRefundable(order, request.amount());
 
         Refund refund = new Refund();
         refund.setRefundNo(documentNumberService.next("REF", "REF"));
@@ -75,6 +64,11 @@ public class RefundService {
         refund.setReasonCode(parseReasonCode(request.reasonCode()));
         refund.setMode(parseMode(request.mode()));
         refund.setRestock(request.restock());
+        List<ReturnLine> lines = request.returnLines() == null ? List.of() : request.returnLines();
+        if (refund.isRestock() && lines.isEmpty()) {
+            throw new BusinessRuleException("REFUND_RETURN_LINES_REQUIRED", "Select the returned items to put back in stock");
+        }
+        refund.setReturnLines(lines.stream().map(line -> new Refund.ReturnedLine(line.orderItemId(), line.quantity())).toList());
         refund.setRequestedBy(SecurityUtils.currentUserId());
         refund.setStatus(Refund.Status.PENDING);
 
@@ -84,9 +78,7 @@ public class RefundService {
 
         Refund saved = refundRepository.save(refund);
 
-        if (request.returnLines() != null && !request.returnLines().isEmpty()) {
-            recordReturnedQuantities(order, request.returnLines());
-        }
+        recordReturnedQuantities(order, lines);
 
         auditService.record("Refund", saved.getId(), AuditLog.Action.CREATE,
                 "Refund %s requested for order %s: INR %s (%s)".formatted(saved.getRefundNo(),
@@ -97,11 +89,13 @@ public class RefundService {
 
     @Transactional
     public RefundResponse approve(Long refundId) {
-        Refund refund = requireRefund(refundId);
+        Refund refund = lockRefund(refundId);
+        Order order = lockOrder(refund.getOrderId());
         if (refund.getStatus() != Refund.Status.PENDING) {
             throw new BusinessRuleException("REFUND_NOT_PENDING",
                     "This refund is already " + refund.getStatus());
         }
+        checkRefundable(order, refund.getAmount());
         refund.setStatus(Refund.Status.APPROVED);
         refund.setApprovedBy(SecurityUtils.currentUserId());
         refund.setApprovedAt(Instant.now());
@@ -109,33 +103,41 @@ public class RefundService {
 
         auditService.record("Refund", refundId, AuditLog.Action.APPROVE,
                 "Approved refund " + refund.getRefundNo());
-        return toResponse(saved, orderService.requireOrder(refund.getOrderId()));
+        return toResponse(saved, order);
     }
 
     @Transactional
     public RefundResponse reject(Long refundId, String reason) {
-        Refund refund = requireRefund(refundId);
+        Refund refund = lockRefund(refundId);
+        Order order = lockOrder(refund.getOrderId());
         if (refund.getStatus() != Refund.Status.PENDING) {
             throw new BusinessRuleException("REFUND_NOT_PENDING",
                     "This refund is already " + refund.getStatus());
         }
         refund.setStatus(Refund.Status.REJECTED);
+        if (refund.getReturnLines() != null) {
+            for (Refund.ReturnedLine line : refund.getReturnLines()) {
+                orderItemRepository.findByIdAndDeletedAtIsNull(line.orderItemId()).ifPresent(item -> {
+                    item.setReturnedQuantity(Math.max(0, item.getReturnedQuantity() - line.quantity()));
+                });
+            }
+        }
         refund.setReason(refund.getReason() + " | Rejected: " + reason);
         Refund saved = refundRepository.save(refund);
         auditService.record("Refund", refundId, AuditLog.Action.REJECT, reason);
-        return toResponse(saved, orderService.requireOrder(refund.getOrderId()));
+        return toResponse(saved, order);
     }
 
     /** Marks the money as actually paid back and restocks goods if asked. */
     @Transactional
     public RefundResponse process(Long refundId, String referenceNo) {
-        Refund refund = requireRefund(refundId);
+        Refund refund = lockRefund(refundId);
         if (refund.getStatus() != Refund.Status.APPROVED) {
             throw new BusinessRuleException("REFUND_NOT_APPROVED",
                     "Approve the refund before processing it");
         }
 
-        Order order = orderService.requireOrder(refund.getOrderId());
+        Order order = lockOrder(refund.getOrderId());
 
         refund.setStatus(Refund.Status.PROCESSED);
         refund.setProcessedAt(Instant.now());
@@ -178,20 +180,38 @@ public class RefundService {
     }
 
     private void restockReturnedItems(Order order, Refund refund) {
-        for (OrderItem item : orderService.items(order.getId())) {
-            if (item.getReturnedQuantity() <= 0 || item.getBatchId() == null) {
+        if (refund.getReturnLines() == null) {
+            refund.setRestock(false);
+            auditService.record("Refund", refund.getId(), AuditLog.Action.UPDATE,
+                    "Skipped automatic stock return for a legacy refund without item quantities");
+            return;
+        }
+        for (Refund.ReturnedLine line : refund.getReturnLines()) {
+            OrderItem item = orderItemRepository.findByIdAndDeletedAtIsNull(line.orderItemId())
+                    .orElseThrow(() -> new NotFoundException("Order item", line.orderItemId()));
+            if (!order.getId().equals(item.getOrderId()) || item.getBatchId() == null) {
                 continue;
             }
-            try {
-                stockService.returnToStock(item.getBatchId(), item.getReturnedQuantity(),
-                        "REFUND", refund.getId(),
-                        "Returned with refund " + refund.getRefundNo());
-            } catch (BusinessRuleException ex) {
-                // An expired batch cannot be restocked: log it and carry on.
-                log.warn("Could not restock {} from order {}: {}", item.getMedicineName(),
-                        order.getOrderNo(), ex.getMessage());
-            }
+            stockService.returnToStock(item.getBatchId(), line.quantity(), "REFUND", refund.getId(),
+                    "Returned with refund " + refund.getRefundNo());
         }
+    }
+
+    private void checkRefundable(Order order, BigDecimal amount) {
+        BigDecimal committed = refundRepository.totalForOrder(order.getId(), List.of(Refund.Status.APPROVED, Refund.Status.PROCESSED));
+        BigDecimal refundable = order.getPaidAmount().subtract(committed);
+        if (amount.compareTo(refundable) > 0) {
+            throw new BusinessRuleException("REFUND_TOO_HIGH",
+                    "At most INR %s can be refunded on this order".formatted(MoneyUtil.formatIndian(refundable)));
+        }
+    }
+
+    private Order lockOrder(Long id) {
+        return orderRepository.findByIdForRefund(id).orElseThrow(() -> new NotFoundException("Order", id));
+    }
+
+    private Refund lockRefund(Long id) {
+        return refundRepository.findByIdForUpdate(id).orElseThrow(() -> new NotFoundException("Refund", id));
     }
 
     // ------------------------------------------------------------- queries
@@ -222,11 +242,6 @@ public class RefundService {
 
     public BigDecimal totalProcessedBetween(Instant from, Instant to) {
         return refundRepository.totalProcessed(from, to);
-    }
-
-    private Refund requireRefund(Long id) {
-        return refundRepository.findByIdAndDeletedAtIsNull(id)
-                .orElseThrow(() -> new NotFoundException("Refund", id));
     }
 
     private RefundResponse toResponse(Refund refund, Order order) {

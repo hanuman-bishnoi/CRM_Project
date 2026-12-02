@@ -378,6 +378,18 @@ class WorkflowIntegrationTest {
                 .param("order", order).query(Long.class).single()).isEqualTo(1L);
         assertThat(jdbc.sql("select qty_available from medicine_batches where batch_no = 'TEST-BATCH'")
                 .query(Integer.class).single()).isEqualTo(3);
+        jdbc.sql("update orders set paid_amount = 2 where id = :id").param("id", order).update();
+        long orderItem = jdbc.sql("select id from order_items where order_id = :id").param("id", order).query(Long.class).single();
+        for (int expected = 4; expected <= 5; expected++) {
+            long refundId = require(HttpStatus.CREATED, request(HttpMethod.POST, "/orders/" + order + "/refunds", admin,
+                    Map.of("amount", 1, "refundType", "PARTIAL", "reason", "Synthetic return", "reasonCode", "OTHER",
+                            "mode", "CASH", "restock", true, "returnLines", java.util.List.of(Map.of("orderItemId", orderItem, "quantity", 1)))))
+                    .path("id").asLong();
+            require(HttpStatus.OK, request(HttpMethod.PATCH, "/refunds/" + refundId + "/approve", admin, null));
+            require(HttpStatus.OK, request(HttpMethod.PATCH, "/refunds/" + refundId + "/process", admin, null));
+            assertThat(jdbc.sql("select qty_available from medicine_batches where batch_no = 'TEST-BATCH'")
+                    .query(Integer.class).single()).isEqualTo(expected);
+        }
     }
 
     @Test
@@ -433,6 +445,20 @@ class WorkflowIntegrationTest {
                 .isEqualTo(HttpStatus.FORBIDDEN);
         var created = require(HttpStatus.CREATED, request(HttpMethod.POST, "/prescriptions", doctor, prescription));
         assertThat(created.path("doctorId").asLong()).isEqualTo(doctorId);
+        assertThat(request(HttpMethod.GET, "/patients/" + patient + "/conditions", doctor, null).getStatusCode())
+                .isEqualTo(HttpStatus.OK);
+        var visible = require(HttpStatus.OK, request(HttpMethod.GET, "/prescriptions?status=UPLOADED", doctor, null));
+        assertThat(visible.path("content").size()).isEqualTo(1);
+        assertThat(visible.path("content").get(0).path("id").asLong()).isEqualTo(created.path("id").asLong());
+        long unrelatedPatient = jdbc.sql("""
+                insert into patients (tenant_id, patient_code, name, phone)
+                select id, 'INTEGRATION-OTHER-CLINIC', 'Synthetic unrelated patient', '6000000039' from tenants
+                where code = 'default' returning id
+                """).query(Long.class).single();
+        assertThat(request(HttpMethod.GET, "/patients/" + unrelatedPatient + "/conditions", doctor, null).getStatusCode())
+                .isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(request(HttpMethod.GET, "/prescriptions/patient/" + unrelatedPatient, doctor, null).getStatusCode())
+                .isEqualTo(HttpStatus.FORBIDDEN);
     }
 
     private WebSocket connect(BlockingQueue<String> inbox) {

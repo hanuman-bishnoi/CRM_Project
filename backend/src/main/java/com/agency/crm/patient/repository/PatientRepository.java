@@ -35,6 +35,16 @@ public interface PatientRepository extends JpaRepository<Patient, Long>,
 
     long countByStatusAndDeletedAtIsNull(Patient.Status status);
 
+    @Query(value = """
+            select exists (
+                select 1 from appointments a join doctors d on d.tenant_id = a.tenant_id and d.id = a.doctor_id
+                where a.tenant_id = :tenant and a.patient_id = :patient and d.user_id = :doctorUser
+                  and a.deleted_at is null and d.deleted_at is null and d.is_verified
+                  and a.status in ('CONFIRMED', 'IN_PROGRESS', 'COMPLETED'))
+            """, nativeQuery = true)
+    boolean hasDoctorAppointment(@Param("tenant") Long tenant, @Param("patient") Long patient,
+                                 @Param("doctorUser") Long doctorUser);
+
     @Query("select count(p) from Patient p where p.deletedAt is null and p.createdAt between :from and :to")
     long countCreatedBetween(@Param("from") Instant from, @Param("to") Instant to);
 

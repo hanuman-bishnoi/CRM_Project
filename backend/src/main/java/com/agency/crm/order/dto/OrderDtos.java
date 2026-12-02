@@ -137,7 +137,7 @@ public final class OrderDtos {
             @NotBlank String mode,
             Long paymentId,
             boolean restock,
-            List<ReturnLine> returnLines
+            List<@NotNull @Valid ReturnLine> returnLines
     ) {
     }
 

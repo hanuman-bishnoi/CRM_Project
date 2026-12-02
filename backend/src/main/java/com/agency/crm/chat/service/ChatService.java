@@ -193,8 +193,12 @@ public class ChatService {
         }
     }
 
+    @Transactional
     public List<Message> messages(Long room, Long before, String search, int limit) {
         requireMembership(room);
+        if ("CONTEXT".equals(room(room).roomType())) {
+            audit.recordSensitive("ChatRoom", room, AuditLog.Action.VIEW_SENSITIVE, "Read context conversation");
+        }
         return sql(MESSAGES + """
                 and (:before is null or id < :before)
                 and (:search is null or position(lower(:search) in lower(body)) > 0)
@@ -289,13 +293,12 @@ public class ChatService {
 
     @Transactional
     public void delete(Long room, Long id) {
-        lock("room:" + room);
-        requireMembership(room);
-        Message old = message(room, id);
-        var caller = SecurityUtils.requireUser();
-        if (!old.senderId().equals(caller.getId()) && !caller.hasPermission("CHAT_DELETE")) {
+        if (!SecurityUtils.isAdmin()) {
             throw new AccessDeniedDataScopeException();
         }
+        lock("room:" + room);
+        requireMembership(room);
+        message(room, id);
         sql("""
                 update chat_messages set deleted_at = now()
                 where tenant_id = :tenant and room_id = :room and id = :id
@@ -303,6 +306,7 @@ public class ChatService {
         for (Long member : memberIds(room)) {
             updateUnread(room, member);
         }
+        audit.recordSensitive("ChatRoom", room, AuditLog.Action.DELETE, "Deleted conversation message " + id);
         event(room, "DELETE", id, List.of());
     }
 

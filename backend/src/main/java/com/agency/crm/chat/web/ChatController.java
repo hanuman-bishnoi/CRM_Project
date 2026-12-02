@@ -98,7 +98,7 @@ public class ChatController {
     }
 
     @DeleteMapping("/rooms/{room}/messages/{id}")
-    @PreAuthorize("hasAuthority('CHAT_CREATE')")
+    @PreAuthorize("hasAuthority('CHAT_DELETE')")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable Long room, @PathVariable Long id) {
         chat.delete(room, id);

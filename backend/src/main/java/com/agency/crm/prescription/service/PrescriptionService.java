@@ -6,6 +6,8 @@ import com.agency.crm.common.exception.AccessDeniedDataScopeException;
 import com.agency.crm.common.exception.BusinessRuleException;
 import com.agency.crm.common.exception.NotFoundException;
 import com.agency.crm.common.notification.NotificationService;
+import com.agency.crm.common.security.DataScope;
+import com.agency.crm.common.security.DataScopeResolver;
 import com.agency.crm.common.security.SecurityUtils;
 import com.agency.crm.communication.entity.Notification;
 import com.agency.crm.inventory.entity.Medicine;
@@ -44,6 +46,7 @@ import com.agency.crm.system.service.SettingsService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -89,12 +92,13 @@ public class PrescriptionService {
     private final NotificationService notificationService;
     private final SettingsService settingsService;
     private final AuditService auditService;
+    private final DataScopeResolver scopes;
 
     // -------------------------------------------------------------- upload
 
     @Transactional
     public PrescriptionResponse upload(PrescriptionRequest request, MultipartFile file) {
-        Patient patient = patientService.getEntity(request.patientId());
+        Patient patient = patientService.getAccessibleEntity(request.patientId());
         Prescription.Source source = parseSource(request.source());
         if (source == Prescription.Source.E_PRESCRIPTION) {
             assertCanIssueEPrescription(request.doctorId());
@@ -165,7 +169,7 @@ public class PrescriptionService {
 
     @Transactional
     public FileService.FileContent downloadFile(Long id) {
-        Prescription prescription = requirePrescription(id);
+        Prescription prescription = requireAccessiblePrescription(id);
         Long fileId = prescription.getFileId();
         if (fileId == null) {
             throw new NotFoundException("This prescription has no attached file");
@@ -187,7 +191,7 @@ public class PrescriptionService {
 
     @Transactional
     public PrescriptionResponse updateItems(Long id, List<PrescriptionItemRequest> items) {
-        Prescription prescription = requirePrescription(id);
+        Prescription prescription = requireAccessiblePrescription(id);
         if (prescription.getStatus() == Prescription.Status.APPROVED) {
             throw new BusinessRuleException("PRESCRIPTION_APPROVED",
                     "An approved prescription cannot be edited. Upload a new one.");
@@ -245,7 +249,7 @@ public class PrescriptionService {
 
     /** Everything the pharmacist needs before deciding, including allergy warnings. */
     public VerificationContext verificationContext(Long id) {
-        Prescription prescription = requirePrescription(id);
+        Prescription prescription = requireAccessiblePrescription(id);
         auditService.recordSensitive("Prescription", id, AuditLog.Action.VIEW_SENSITIVE,
                 "Opened prescription " + prescription.getPrescriptionNo() + " for verification");
 
@@ -284,7 +288,7 @@ public class PrescriptionService {
 
     @Transactional
     public PrescriptionResponse claimForReview(Long id) {
-        Prescription prescription = requirePrescription(id);
+        Prescription prescription = requireAccessiblePrescription(id);
         if (prescription.getStatus() == Prescription.Status.UPLOADED) {
             changeStatus(prescription, Prescription.Status.UNDER_REVIEW, "Picked up for review");
             prescriptionRepository.save(prescription);
@@ -300,7 +304,7 @@ public class PrescriptionService {
     public PrescriptionResponse verify(Long id, VerifyRequest request) {
         SecurityUtils.requirePermission("PRESCRIPTION_VERIFY");
 
-        Prescription prescription = requirePrescription(id);
+        Prescription prescription = requireAccessiblePrescription(id);
         if (prescription.getStatus() == Prescription.Status.APPROVED) {
             throw new BusinessRuleException("ALREADY_APPROVED", "This prescription is already approved");
         }
@@ -433,6 +437,7 @@ public class PrescriptionService {
      * (blueprint 7.8: "backend rule, sirf UI nahi").
      */
     public RxCheckResult checkRxGate(Long patientId, Long prescriptionId, List<Long> medicineIds) {
+        patientService.getAccessibleEntity(patientId);
         boolean enforce = settingsService.getBoolean("rx.block_schedule_h_without_approval", true);
 
         List<String> needsRx = new ArrayList<>();
@@ -496,38 +501,57 @@ public class PrescriptionService {
     // ------------------------------------------------------------- queries
 
     public Page<QueueItem> queue(Pageable pageable) {
-        return prescriptionRepository.findQueue(QUEUE_STATUSES, pageable).map(this::toQueueItem);
+        return scopedStatus(QUEUE_STATUSES, pageable).map(this::toQueueItem);
     }
 
+    @Transactional
     public Page<PrescriptionResponse> forPatient(Long patientId, Pageable pageable) {
+        auditPatientRead(patientId);
         return prescriptionRepository
                 .findByPatientIdAndDeletedAtIsNullOrderByCreatedAtDesc(patientId, pageable)
                 .map(this::toResponse);
     }
 
+    @Transactional
     public Page<PrescriptionResponse> byStatus(Prescription.Status status, Pageable pageable) {
-        return prescriptionRepository.findByStatusAndDeletedAtIsNullOrderByCreatedAtAsc(status, pageable)
-                .map(this::toResponse);
+        return scopedStatus(List.of(status), pageable).map(row -> {
+            auditService.recordSensitive("Prescription", row.getId(), AuditLog.Action.VIEW_SENSITIVE, "Viewed prescription in status list");
+            return toResponse(row);
+        });
     }
 
     public PrescriptionResponse get(Long id) {
-        Prescription prescription = requirePrescription(id);
+        Prescription prescription = requireAccessiblePrescription(id);
         auditService.recordSensitive("Prescription", id, AuditLog.Action.VIEW_SENSITIVE,
                 "Viewed prescription " + prescription.getPrescriptionNo());
         return toResponse(prescription);
     }
 
+    @Transactional
     public List<PrescriptionResponse> validFor(Long patientId) {
+        auditPatientRead(patientId);
         return prescriptionRepository.findValidApproved(patientId).stream()
                 .map(this::toResponse)
                 .toList();
     }
 
     public long pendingCount() {
-        return prescriptionRepository.countPending(QUEUE_STATUSES);
+        return scopedStatus(QUEUE_STATUSES, PageRequest.of(0, 1)).getTotalElements();
     }
 
+    private Page<Prescription> scopedStatus(List<Prescription.Status> statuses, Pageable pageable) {
+        var caller = SecurityUtils.requireUser();
+        return scopes.visibleUserIds(caller)
+                .map(owners -> prescriptionRepository.findScopedByStatus(caller.getTenantId(),
+                        statuses.stream().map(Enum::name).toList(), owners, caller.getDataScope() != DataScope.OWN,
+                        "DOCTOR".equals(caller.getRoleCode()), caller.getId(),
+                        PageRequest.of(pageable.getPageNumber(), pageable.getPageSize())))
+                .orElseGet(() -> prescriptionRepository.findQueue(statuses, pageable));
+    }
+
+    @Transactional
     public List<StatusHistoryItem> history(Long prescriptionId) {
+        auditPrescriptionRead(prescriptionId, "Viewed prescription status history");
         return historyRepository
                 .findByPrescriptionIdAndDeletedAtIsNullOrderByChangedAtDesc(prescriptionId).stream()
                 .map(entry -> new StatusHistoryItem(entry.getId(), entry.getFromStatus(),
@@ -536,7 +560,9 @@ public class PrescriptionService {
                 .toList();
     }
 
+    @Transactional
     public List<VerificationResponse> verifications(Long prescriptionId) {
+        auditPrescriptionRead(prescriptionId, "Viewed prescription verification history");
         return verificationRepository
                 .findByPrescriptionIdAndDeletedAtIsNullOrderByDecidedAtDesc(prescriptionId).stream()
                 .map(verification -> new VerificationResponse(verification.getId(),
@@ -617,6 +643,22 @@ public class PrescriptionService {
     public Prescription requirePrescription(Long id) {
         return prescriptionRepository.findByIdAndDeletedAtIsNull(id)
                 .orElseThrow(() -> new NotFoundException("Prescription", id));
+    }
+
+    private Prescription requireAccessiblePrescription(Long id) {
+        Prescription prescription = requirePrescription(id);
+        patientService.getAccessibleEntity(prescription.getPatientId());
+        return prescription;
+    }
+
+    private void auditPatientRead(Long patientId) {
+        patientService.getAccessibleEntity(patientId);
+        auditService.recordSensitive("Patient", patientId, AuditLog.Action.VIEW_SENSITIVE, "Viewed patient prescriptions");
+    }
+
+    private void auditPrescriptionRead(Long id, String message) {
+        requireAccessiblePrescription(id);
+        auditService.recordSensitive("Prescription", id, AuditLog.Action.VIEW_SENSITIVE, message);
     }
 
     private QueueItem toQueueItem(Prescription prescription) {

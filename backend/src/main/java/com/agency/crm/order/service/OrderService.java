@@ -690,6 +690,7 @@ public class OrderService {
     }
 
     public Page<OrderListItem> forPatient(Long patientId, Pageable pageable) {
+        patientService.getAccessibleEntity(patientId);
         return orderRepository.findByPatientIdAndDeletedAtIsNullOrderByCreatedAtDesc(patientId, pageable)
                 .map(this::toListItem);
     }

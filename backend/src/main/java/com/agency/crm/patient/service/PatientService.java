@@ -123,13 +123,22 @@ public class PatientService {
     }
 
     public PatientResponse get(Long id) {
+        return toResponse(getAccessibleEntity(id));
+    }
+
+    public Patient getAccessibleEntity(Long id) {
         Patient patient = getEntity(id);
+        var caller = SecurityUtils.requireUser();
+        if ("DOCTOR".equals(caller.getRoleCode())
+                && patientRepository.hasDoctorAppointment(patient.getTenantId(), id, caller.getId())) {
+            return patient;
+        }
         dataScopeResolver.assertCanAccessOwner(patient.getAssignedTo());
-        return toResponse(patient);
+        return patient;
     }
 
     public Optional<PatientResponse> findByPhone(String phone) {
-        return patientRepository.findByPhoneAndDeletedAtIsNull(phone).map(this::toResponse);
+        return patientRepository.findByPhoneAndDeletedAtIsNull(phone).map(patient -> get(patient.getId()));
     }
 
     // -------------------------------------------------------------- writes
@@ -237,7 +246,7 @@ public class PatientService {
 
     @Transactional
     public void softDelete(Long id) {
-        Patient patient = getEntity(id);
+        Patient patient = getAccessibleEntity(id);
         patient.softDelete();
         patient.setStatus(Patient.Status.INACTIVE);
         patientRepository.save(patient);
@@ -247,7 +256,7 @@ public class PatientService {
     // ----------------------------------------------------------- addresses
 
     public List<AddressResponse> addresses(Long patientId) {
-        getEntity(patientId);
+        getAccessibleEntity(patientId);
         return addressRepository
                 .findByPatientIdAndDeletedAtIsNullOrderByDefaultAddressDescIdAsc(patientId).stream()
                 .map(this::toAddressResponse)
@@ -256,7 +265,7 @@ public class PatientService {
 
     @Transactional
     public AddressResponse addAddress(Long patientId, AddressRequest request) {
-        Patient patient = getEntity(patientId);
+        Patient patient = getAccessibleEntity(patientId);
         boolean first = addressRepository.countByPatientIdAndDeletedAtIsNull(patientId) == 0;
         PatientAddress address = saveAddress(patientId, request, first || request.defaultAddress());
 
@@ -271,6 +280,7 @@ public class PatientService {
     public AddressResponse updateAddress(Long addressId, AddressRequest request) {
         PatientAddress address = addressRepository.findByIdAndDeletedAtIsNull(addressId)
                 .orElseThrow(() -> new NotFoundException("Address", addressId));
+        getAccessibleEntity(address.getPatientId());
         applyAddress(address, request);
         if (request.defaultAddress()) {
             clearOtherDefaults(address.getPatientId(), addressId);
@@ -287,6 +297,7 @@ public class PatientService {
     public void deleteAddress(Long addressId) {
         PatientAddress address = addressRepository.findByIdAndDeletedAtIsNull(addressId)
                 .orElseThrow(() -> new NotFoundException("Address", addressId));
+        getAccessibleEntity(address.getPatientId());
         if (address.isDefaultAddress()
                 && addressRepository.countByPatientIdAndDeletedAtIsNull(address.getPatientId()) > 1) {
             throw new BusinessRuleException("DEFAULT_ADDRESS",
@@ -339,7 +350,7 @@ public class PatientService {
     // ------------------------------------------------------ family members
 
     public List<FamilyMemberResponse> familyMembers(Long patientId) {
-        getEntity(patientId);
+        getAccessibleEntity(patientId);
         return familyRepository.findByPatientIdAndDeletedAtIsNullOrderByNameAsc(patientId).stream()
                 .map(this::toFamilyResponse)
                 .toList();
@@ -347,7 +358,7 @@ public class PatientService {
 
     @Transactional
     public FamilyMemberResponse addFamilyMember(Long patientId, FamilyMemberRequest request) {
-        Patient patient = getEntity(patientId);
+        Patient patient = getAccessibleEntity(patientId);
 
         PatientFamilyMember member = new PatientFamilyMember();
         member.setPatientId(patientId);
@@ -379,6 +390,7 @@ public class PatientService {
     public void deleteFamilyMember(Long memberId) {
         PatientFamilyMember member = familyRepository.findByIdAndDeletedAtIsNull(memberId)
                 .orElseThrow(() -> new NotFoundException("Family member", memberId));
+        getAccessibleEntity(member.getPatientId());
         member.softDelete();
         familyRepository.save(member);
     }
@@ -391,7 +403,7 @@ public class PatientService {
     @Transactional
     public List<ConditionResponse> conditions(Long patientId) {
         SecurityUtils.requirePermission("PATIENT_HEALTH_VIEW");
-        getEntity(patientId);
+        getAccessibleEntity(patientId);
         auditService.recordSensitive("PatientCondition", patientId,
                 AuditLog.Action.VIEW_SENSITIVE, "Viewed conditions for patient " + patientId);
         return conditionRepository.findByPatientIdAndDeletedAtIsNullOrderByDiagnosedOnDesc(patientId)
@@ -403,7 +415,7 @@ public class PatientService {
     @Transactional
     public ConditionResponse addCondition(Long patientId, ConditionRequest request) {
         SecurityUtils.requirePermission("PATIENT_HEALTH_VIEW");
-        Patient patient = getEntity(patientId);
+        Patient patient = getAccessibleEntity(patientId);
 
         PatientCondition condition = new PatientCondition();
         condition.setPatientId(patientId);
@@ -432,6 +444,7 @@ public class PatientService {
     public void deactivateCondition(Long conditionId) {
         PatientCondition condition = conditionRepository.findByIdAndDeletedAtIsNull(conditionId)
                 .orElseThrow(() -> new NotFoundException("Condition", conditionId));
+        getAccessibleEntity(condition.getPatientId());
         condition.setActive(false);
         conditionRepository.save(condition);
     }
@@ -439,7 +452,7 @@ public class PatientService {
     @Transactional
     public List<AllergyResponse> allergies(Long patientId) {
         SecurityUtils.requirePermission("PATIENT_HEALTH_VIEW");
-        getEntity(patientId);
+        getAccessibleEntity(patientId);
         auditService.recordSensitive("PatientAllergy", patientId,
                 AuditLog.Action.VIEW_SENSITIVE, "Viewed allergies for patient " + patientId);
         return allergyRepository.findByPatientIdAndDeletedAtIsNullOrderBySeverityDesc(patientId).stream()
@@ -450,7 +463,7 @@ public class PatientService {
     @Transactional
     public AllergyResponse addAllergy(Long patientId, AllergyRequest request) {
         SecurityUtils.requirePermission("PATIENT_HEALTH_VIEW");
-        getEntity(patientId);
+        getAccessibleEntity(patientId);
 
         PatientAllergy allergy = new PatientAllergy();
         allergy.setPatientId(patientId);
@@ -472,6 +485,7 @@ public class PatientService {
     public void deactivateAllergy(Long allergyId) {
         PatientAllergy allergy = allergyRepository.findByIdAndDeletedAtIsNull(allergyId)
                 .orElseThrow(() -> new NotFoundException("Allergy", allergyId));
+        getAccessibleEntity(allergy.getPatientId());
         allergy.setActive(false);
         allergyRepository.save(allergy);
     }
@@ -487,8 +501,10 @@ public class PatientService {
 
     // ------------------------------------------------------------- consent
 
+    @Transactional
     public List<ConsentResponse> consents(Long patientId) {
-        getEntity(patientId);
+        getAccessibleEntity(patientId);
+        auditService.recordSensitive("Patient", patientId, AuditLog.Action.VIEW_SENSITIVE, "Viewed patient consents");
         return consentRepository.findByPatientIdAndDeletedAtIsNullOrderByCreatedAtDesc(patientId).stream()
                 .map(this::toConsentResponse)
                 .toList();
@@ -496,7 +512,7 @@ public class PatientService {
 
     @Transactional
     public ConsentResponse recordConsent(Long patientId, ConsentRequest request) {
-        getEntity(patientId);
+        getAccessibleEntity(patientId);
 
         PatientConsent consent = new PatientConsent();
         consent.setPatientId(patientId);
@@ -521,7 +537,7 @@ public class PatientService {
 
     @Transactional
     public ConsentResponse withdrawConsent(Long patientId, WithdrawConsentRequest request) {
-        getEntity(patientId);
+        getAccessibleEntity(patientId);
         PatientConsent.ConsentType type = PatientConsent.ConsentType.valueOf(
                 request.consentType().trim().toUpperCase());
 

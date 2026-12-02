@@ -1,6 +1,8 @@
-# CRM backend
+# CRM workspace
 
 This repository contains the Java 21 and Spring Boot backend for the CRM technical blueprint. PostgreSQL stores CRM records and Flyway applies the schema. Redis supports authentication sessions, caching and presence.
+
+The React workspace is in `frontend/`. Run `docker compose --profile ui up --build -d` to serve it on `http://127.0.0.1:5173` alongside the API. For development, start the backend and run `npm ci` and `npm run dev` in `frontend/`. Vite proxies API and WebSocket requests to port 8080 by default. Set `CRM_API_TARGET` if your backend uses another address. Sign in with the administrator configured for the backend and change the initial password when prompted.
 
 ## Run locally
 

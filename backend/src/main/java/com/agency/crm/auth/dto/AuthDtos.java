@@ -100,7 +100,8 @@ public final class AuthDtos {
 
     public record TwoFactorVerifyRequest(
             @NotBlank String challengeToken,
-            @NotBlank @Pattern(regexp = "^\\d{6}$", message = "Enter the 6 digit code") String code,
+            @NotBlank @Pattern(regexp = "^(?:[0-9]{6}|[A-Za-z2-7]{8})$",
+                    message = "Enter a 6-digit authenticator code or an 8-character backup code") String code,
             @Size(max = 120) String deviceId
     ) {
     }

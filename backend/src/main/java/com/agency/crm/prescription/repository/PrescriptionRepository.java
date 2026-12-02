@@ -13,6 +13,25 @@ import java.util.Optional;
 
 public interface PrescriptionRepository extends JpaRepository<Prescription, Long> {
 
+    String SCOPED_STATUS = """
+            from prescriptions r
+            join patients p on p.tenant_id = r.tenant_id and p.id = r.patient_id
+            where r.tenant_id = :tenant and r.deleted_at is null and p.deleted_at is null
+              and r.status in (:statuses)
+              and (p.assigned_to in (:owners) or (:unassigned and p.assigned_to is null)
+                   or (:doctor and exists (
+                       select 1 from appointments a join doctors d on d.tenant_id = a.tenant_id and d.id = a.doctor_id
+                       where a.tenant_id = p.tenant_id and a.patient_id = p.id and d.user_id = :caller
+                         and a.deleted_at is null and d.deleted_at is null and d.is_verified
+                         and a.status in ('CONFIRMED', 'IN_PROGRESS', 'COMPLETED'))))
+            """;
+
+    @Query(value = "select r.* " + SCOPED_STATUS + " order by r.created_at asc, r.id asc",
+            countQuery = "select count(*) " + SCOPED_STATUS, nativeQuery = true)
+    Page<Prescription> findScopedByStatus(@Param("tenant") Long tenant, @Param("statuses") List<String> statuses,
+            @Param("owners") List<Long> owners, @Param("unassigned") boolean unassigned,
+            @Param("doctor") boolean doctor, @Param("caller") Long caller, Pageable pageable);
+
     Optional<Prescription> findByIdAndDeletedAtIsNull(Long id);
 
     Optional<Prescription> findByPrescriptionNoAndDeletedAtIsNull(String prescriptionNo);
@@ -24,9 +43,6 @@ public interface PrescriptionRepository extends JpaRepository<Prescription, Long
 
     List<Prescription> findByPatientIdAndStatusAndDeletedAtIsNull(
             Long patientId, Prescription.Status status);
-
-    Page<Prescription> findByStatusAndDeletedAtIsNullOrderByCreatedAtAsc(
-            Prescription.Status status, Pageable pageable);
 
     /** Pharmacist review queue, oldest first so nothing waits too long. */
     @Query("""
