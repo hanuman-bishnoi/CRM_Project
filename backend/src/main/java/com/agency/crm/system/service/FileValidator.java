@@ -89,6 +89,9 @@ public class FileValidator {
         if (category == FileUpload.Category.SELFIE && !IMAGE_EXTENSIONS.contains(extension)) {
             throw new BusinessRuleException("FILE_TYPE_NOT_ALLOWED", "Selfie must be an image file");
         }
+        if (category == FileUpload.Category.PRESCRIPTION && !IMAGE_EXTENSIONS.contains(extension) && !extension.equals("pdf")) {
+            throw new BusinessRuleException("FILE_TYPE_NOT_ALLOWED", "Prescriptions must be an image or PDF");
+        }
 
         return new ValidatedFile(extension, resolveMimeType(file, extension), file.getSize(), checksum(file));
     }

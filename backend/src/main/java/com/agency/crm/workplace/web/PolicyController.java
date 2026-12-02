@@ -54,6 +54,13 @@ public class PolicyController {
     @PreAuthorize("hasAuthority('POLICY_TRACK')")
     public List<Acknowledgement> acknowledgements(@PathVariable Long id,
             @RequestParam(defaultValue = "0") @Min(0) int page, @RequestParam(defaultValue = "25") @Min(1) @Max(100) int size) {
-        return policies.acknowledgementReport(id, page, size);
+        return policies.acknowledgementReport(id, false, page, size);
+    }
+
+    @GetMapping("/{id}/pending")
+    @PreAuthorize("hasAuthority('POLICY_TRACK')")
+    public List<Acknowledgement> pending(@PathVariable Long id,
+            @RequestParam(defaultValue = "0") @Min(0) int page, @RequestParam(defaultValue = "25") @Min(1) @Max(100) int size) {
+        return policies.acknowledgementReport(id, true, page, size);
     }
 }

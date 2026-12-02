@@ -56,4 +56,12 @@ public class AnnouncementController {
     public ReadReceipt acknowledge(@PathVariable Long id) {
         return announcements.read(id, true);
     }
+
+    @GetMapping("/{id}/reads")
+    @PreAuthorize("hasAnyAuthority('ANNOUNCEMENT_CREATE', 'ANNOUNCEMENT_EDIT')")
+    public List<Reader> readers(@PathVariable Long id,
+            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "25") @Min(1) @Max(100) int size) {
+        return announcements.readers(id, page, size);
+    }
 }

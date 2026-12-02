@@ -2,6 +2,7 @@ package com.agency.crm.prescription.service;
 
 import com.agency.crm.auth.entity.User;
 import com.agency.crm.auth.repository.UserRepository;
+import com.agency.crm.common.exception.AccessDeniedDataScopeException;
 import com.agency.crm.common.exception.BusinessRuleException;
 import com.agency.crm.common.exception.NotFoundException;
 import com.agency.crm.common.notification.NotificationService;
@@ -94,26 +95,22 @@ public class PrescriptionService {
     @Transactional
     public PrescriptionResponse upload(PrescriptionRequest request, MultipartFile file) {
         Patient patient = patientService.getEntity(request.patientId());
+        Prescription.Source source = parseSource(request.source());
+        if (source == Prescription.Source.E_PRESCRIPTION) {
+            assertCanIssueEPrescription(request.doctorId());
+        }
 
         Long fileId = request.fileId();
         if (file != null && !file.isEmpty()) {
             FileUpload stored = fileService.upload(file, FileUpload.Category.PRESCRIPTION,
                     "PATIENT", patient.getId());
             fileId = stored.getId();
+        } else if (fileId != null) {
+            requirePatientFile(fileId, patient.getId());
         }
         if (fileId == null && request.items() == null) {
             throw new BusinessRuleException("PRESCRIPTION_EMPTY",
                     "Attach the prescription image or PDF, or enter the medicines");
-        }
-
-        Prescription.Source source = parseSource(request.source());
-        if (source == Prescription.Source.E_PRESCRIPTION) {
-            Doctor doctor = request.doctorId() == null ? null
-                    : doctorRepository.findByIdAndDeletedAtIsNull(request.doctorId()).orElse(null);
-            if (doctor == null || !doctor.isCanEPrescribe()) {
-                throw new BusinessRuleException("E_PRESCRIPTION_NOT_ALLOWED",
-                        "Only a registered doctor with e-prescribe rights can issue an e-prescription");
-            }
         }
 
         Prescription prescription = new Prescription();
@@ -153,6 +150,39 @@ public class PrescriptionService {
                 "Uploaded prescription " + saved.getPrescriptionNo()
                         + " for patient " + patient.getPatientCode());
         return toResponse(saved);
+    }
+
+    private void assertCanIssueEPrescription(Long doctorId) {
+        Doctor doctor = doctorId == null ? null : doctorRepository.findByIdAndDeletedAtIsNull(doctorId).orElse(null);
+        if (doctor == null || !SecurityUtils.requireUserId().equals(doctor.getUserId())) {
+            throw new AccessDeniedDataScopeException();
+        }
+        if (!doctor.isVerified() || !doctor.isCanEPrescribe()) {
+            throw new BusinessRuleException("E_PRESCRIPTION_NOT_ALLOWED",
+                    "Only a verified doctor with e-prescribe rights can issue an e-prescription");
+        }
+    }
+
+    @Transactional
+    public FileService.FileContent downloadFile(Long id) {
+        Prescription prescription = requirePrescription(id);
+        Long fileId = prescription.getFileId();
+        if (fileId == null) {
+            throw new NotFoundException("This prescription has no attached file");
+        }
+        requirePatientFile(fileId, prescription.getPatientId());
+        var file = fileService.download(fileId);
+        auditService.recordSensitive("Prescription", id, AuditLog.Action.DOWNLOAD,
+                "Downloaded attachment for prescription " + prescription.getPrescriptionNo());
+        return file;
+    }
+
+    private void requirePatientFile(Long fileId, Long patientId) {
+        FileUpload attachment = fileService.getMetadata(fileId);
+        if (attachment.getCategory() != FileUpload.Category.PRESCRIPTION
+                || !"PATIENT".equals(attachment.getRefType()) || !patientId.equals(attachment.getRefId())) {
+            throw new NotFoundException("Prescription file", fileId);
+        }
     }
 
     @Transactional

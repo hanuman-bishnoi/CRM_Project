@@ -177,6 +177,10 @@ public class CallService {
     public RecordingResponse uploadRecording(Long callLogId, MultipartFile file,
                                              Integer durationSec, boolean consentCaptured) {
         CallLog callLog = getEntity(callLogId);
+        dataScopeResolver.assertCanAccessOwner(callLog.getUserId());
+        if (!consentCaptured) {
+            throw new BusinessRuleException("RECORDING_CONSENT_REQUIRED", "Confirm the patient's recording consent before uploading");
+        }
         if (!callLog.getUserId().equals(SecurityUtils.requireUserId())
                 && !SecurityUtils.hasPermission("CALL_RECORDING_UPLOAD")) {
             throw new BusinessRuleException("NOT_YOUR_CALL",
@@ -230,6 +234,7 @@ public class CallService {
     public void deleteRecording(Long callLogId) {
         SecurityUtils.requirePermission("CALL_RECORDING_DELETE");
         CallLog callLog = getEntity(callLogId);
+        dataScopeResolver.assertCanAccessOwner(callLog.getUserId());
         if (callLog.getRecordingId() == null) {
             return;
         }
@@ -249,6 +254,7 @@ public class CallService {
 
     public Optional<RecordingResponse> recordingOf(Long callLogId) {
         CallLog callLog = getEntity(callLogId);
+        dataScopeResolver.assertCanAccessOwner(callLog.getUserId());
         if (callLog.getRecordingId() == null) {
             return Optional.empty();
         }

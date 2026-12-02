@@ -104,13 +104,14 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
         });
         accessor.getSessionAttributes().put("tenantId", principal.getTenantId());
         accessor.getSessionAttributes().put("userId", principal.getId());
-        accessor.getSessionAttributes().put("expiresAt", claims.getExpiration().toInstant());
+        accessor.getSessionAttributes().put(WebSocketExpirationHandler.EXPIRES_AT, claims.getExpiration().toInstant());
         log.debug("WebSocket connected: user {} tenant {}", principal.getId(), principal.getTenantId());
     }
 
     private void authoriseDestination(StompHeaderAccessor accessor, String destination) {
         UserPrincipal principal = principalOf(accessor);
-        Object expiresAt = accessor.getSessionAttributes() == null ? null : accessor.getSessionAttributes().get("expiresAt");
+        Object expiresAt = accessor.getSessionAttributes() == null ? null
+                : accessor.getSessionAttributes().get(WebSocketExpirationHandler.EXPIRES_AT);
         if (principal == null || !(expiresAt instanceof Instant expiry) || !expiry.isAfter(Instant.now())
                 || tokenStore.isAccessTokenBlacklisted(principal.getTokenId())) {
             throw new IllegalArgumentException("Not authenticated on this WebSocket session");

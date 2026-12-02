@@ -7,6 +7,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
+import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -16,6 +17,8 @@ import java.nio.file.StandardCopyOption;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.UUID;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 
 /**
  * Files on the server's private disk (blueprint: no S3 in V1).
@@ -69,6 +72,76 @@ public class LocalDiskStorageService implements StorageService {
         } catch (IOException ex) {
             throw new IllegalStateException("Failed to read file " + storageKey, ex);
         }
+    }
+
+    @Override
+    public void replace(InputStream content, String storageKey) {
+        Path target = resolve(storageKey);
+        Path temporary = null;
+        try {
+            temporary = Files.createTempFile(target.getParent(), ".replace-", ".tmp");
+            Files.copy(content, temporary, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException ex) {
+            throw new IllegalStateException("Failed to replace file " + storageKey, ex);
+        } finally {
+            deleteTemporary(temporary);
+        }
+    }
+
+    @Override
+    public void archiveRecording(String storageKey) {
+        Path source = resolve(storageKey);
+        Path temporary = null;
+        try {
+            try (BufferedInputStream original = new BufferedInputStream(Files.newInputStream(source))) {
+                // If a database transaction rolled back after the file move, retry without recompressing.
+                if (hasGzipHeader(original)) {
+                    return;
+                }
+                temporary = Files.createTempFile(source.getParent(), ".recording-", ".gzip.tmp");
+                try (var compressed = new GZIPOutputStream(Files.newOutputStream(temporary))) {
+                    original.transferTo(compressed);
+                }
+            }
+            Files.move(temporary, source, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException ex) {
+            throw new IllegalStateException("Failed to archive recording " + storageKey, ex);
+        } finally {
+            deleteTemporary(temporary);
+        }
+    }
+
+    private void deleteTemporary(Path temporary) {
+        if (temporary != null) {
+            try {
+                Files.deleteIfExists(temporary);
+            } catch (IOException ex) {
+                log.warn("Could not remove temporary file {}", temporary, ex);
+            }
+        }
+    }
+
+    @Override
+    public InputStream readRecording(String storageKey) {
+        BufferedInputStream stream = new BufferedInputStream(read(storageKey));
+        try {
+            return hasGzipHeader(stream) ? new GZIPInputStream(stream) : stream;
+        } catch (IOException ex) {
+            try {
+                stream.close();
+            } catch (IOException closeError) {
+                ex.addSuppressed(closeError);
+            }
+            throw new IllegalStateException("Failed to open recording " + storageKey, ex);
+        }
+    }
+
+    private boolean hasGzipHeader(BufferedInputStream stream) throws IOException {
+        stream.mark(2);
+        boolean gzip = stream.read() == 0x1f && stream.read() == 0x8b;
+        stream.reset();
+        return gzip;
     }
 
     @Override

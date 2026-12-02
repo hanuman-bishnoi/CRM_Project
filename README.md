@@ -15,7 +15,7 @@ The test and development profiles expose Swagger when enabled. Production uses a
 
 ## Internal chat and calls
 
-Create rooms and send messages through `/api/v1/chat`. Connect to STOMP at `/ws` with the bearer access token in the CONNECT frame. Subscribe to `/user/queue/chat` for room events and `/user/queue/signal` for call events. Call control and WebRTC offer, answer and ICE forwarding use `/api/v1/rtc`. Signaling is separate from the media transport.
+Create rooms and send messages through `/api/v1/chat`. Connect to STOMP at `/ws` with the bearer access token in the CONNECT frame. Subscribe to `/user/queue/chat` for room events and `/user/queue/signal` for call events. When the connection closes with code `1008` and reason `Access token expired`, refresh the access token before reconnecting. Call control and WebRTC offer, answer and ICE forwarding use `/api/v1/rtc`. Signaling is separate from the media transport.
 
 A client obtains STUN/TURN settings from `GET /api/v1/rtc/ice`. To enable the coturn profile, configure the same `RTC_TURN_SECRET` in the backend and relay, set the public relay address, and open the configured listener and relay ports. The credential format follows the [coturn TURN REST authentication reference](https://github.com/coturn/coturn/blob/master/README.turnserver).
 
@@ -27,6 +27,12 @@ Set `CRM_PASSWORD_RESET_EMAIL_ENABLED=true` with the SMTP settings, `CRM_PASSWOR
 
 ## Backups
 
-Run `bash infra/postgres/backup.sh` on the Docker host with `CRM_BACKUP_DIR` set to a dedicated backup location. The script saves a PostgreSQL custom-format dump and a separate file archive. Configure the host scheduler to run it daily. `CRM_BACKUP_RETENTION_DAYS` defaults to 14. Schedule the backup during a quiet period if the database and uploaded files need to represent the same point in time.
+Install [age](https://github.com/FiloSottile/age) on the Docker host. Generate a backup key pair and store the recovery identity separately from the backup host. Set `CRM_BACKUP_AGE_RECIPIENT` to its public key and `CRM_BACKUP_DIR` to a dedicated absolute path. Schedule `bash infra/postgres/backup.sh` daily. The script encrypts the database dump and file archive as they are written. Backups created by this script expire after 30 days by default. `CRM_BACKUP_RETENTION_DAYS` overrides the default. Review any earlier plaintext backups separately.
+
+Verify recovery using a sandbox database and an empty recovery directory. Stream the decrypted database archive into `pg_restore --exit-on-error --dbname=<sandbox-db>`. Stream the decrypted file archive into `tar -xzf - -C <recovery-directory>`. Use `age --decrypt -i <recovery-identity> <archive>` on the input side of each pipeline. Schedule backups during a quiet period if the database and uploaded files need to represent the same point in time.
+
+## File retention
+
+Call recordings are compressed after 90 days by default and stay available through the same playback API. The nightly cleanup job archives existing recordings and encrypts legacy prescription files. Prescription file downloads are audited and decrypt using the configured AES key. Preserve that key with your recovery material.
 
 See [PROJECT_STATUS.md](PROJECT_STATUS.md) for verified workflows and remaining work.

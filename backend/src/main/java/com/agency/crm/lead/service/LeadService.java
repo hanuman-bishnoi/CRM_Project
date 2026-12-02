@@ -170,8 +170,12 @@ public class LeadService {
         boolean phoneMatch = matches.stream().anyMatch(lead ->
                 phone.equals(lead.getPhone()) || phone.equals(lead.getAltPhone()));
         return new DuplicateCheckResponse(true,
-                matches.stream().map(this::toListItem).toList(),
+                matches.stream().filter(this::canViewDuplicate).map(this::toListItem).toList(),
                 phoneMatch ? "phone" : "email");
+    }
+
+    private boolean canViewDuplicate(Lead lead) {
+        return dataScopeResolver.canAccessOwner(lead.getAssignedTo());
     }
 
     // -------------------------------------------------------------- writes
@@ -192,10 +196,10 @@ public class LeadService {
             List<Lead> duplicates = leadRepository.findPossibleDuplicates(phone,
                     request.email() == null ? "" : request.email());
             if (!duplicates.isEmpty() && !request.forceCreate()) {
-                Lead existing = duplicates.get(0);
-                throw new DuplicateException(
-                        "A lead with this phone or email already exists: " + existing.getName(),
-                        "phone", phone, existing.getId());
+                Long existingId = duplicates.stream().filter(this::canViewDuplicate).map(Lead::getId)
+                        .findFirst().orElse(null);
+                throw new DuplicateException("A lead with this phone or email already exists",
+                        "phone", phone, existingId);
             }
 
             LeadStatus status = request.statusId() != null
@@ -260,7 +264,7 @@ public class LeadService {
                     .findFirst()
                     .ifPresent(other -> {
                         throw new DuplicateException("Another lead already uses this phone number",
-                                "phone", request.phone(), other.getId());
+                                "phone", request.phone(), canViewDuplicate(other) ? other.getId() : null);
                     });
         }
 

@@ -1,5 +1,6 @@
 package com.agency.crm.system.service;
 
+import com.agency.crm.common.crypto.CryptoService;
 import com.agency.crm.common.exception.NotFoundException;
 import com.agency.crm.common.security.SecurityUtils;
 import com.agency.crm.common.tenant.TenantContext;
@@ -12,8 +13,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -27,16 +30,26 @@ public class FileService {
     private final StorageService storageService;
     private final FileValidator fileValidator;
     private final AuditService auditService;
+    private final CryptoService crypto;
 
     @Transactional
     public FileUpload upload(MultipartFile file, FileUpload.Category category,
                              String refType, Long refId) {
         FileValidator.ValidatedFile validated = fileValidator.validate(file, category);
         Long tenantId = TenantContext.require();
+        boolean encrypted = category == FileUpload.Category.PRESCRIPTION;
 
         String storageKey = storageService.buildKey(tenantId, category.name(), validated.extension());
         try (InputStream content = file.getInputStream()) {
-            storageService.store(content, storageKey);
+            if (encrypted) {
+                byte[] plaintext = readBytes(content, validated.sizeBytes());
+                if (plaintext.length != validated.sizeBytes()) {
+                    throw new IllegalStateException("Prescription upload size changed during processing");
+                }
+                storageService.store(new ByteArrayInputStream(crypto.sealFile(plaintext, storageKey)), storageKey);
+            } else {
+                storageService.store(content, storageKey);
+            }
         } catch (IOException ex) {
             throw new IllegalStateException("Upload failed", ex);
         }
@@ -49,6 +62,7 @@ public class FileService {
         upload.setSizeBytes(validated.sizeBytes());
         upload.setChecksumSha256(validated.checksumSha256());
         upload.setCategory(category);
+        upload.setEncrypted(encrypted);
         upload.setRefType(refType);
         upload.setRefId(refId);
         upload.setUploadedBy(SecurityUtils.currentUserId());
@@ -65,7 +79,9 @@ public class FileService {
                                      FileUpload.Category category, String refType, Long refId) {
         Long tenantId = TenantContext.require();
         String storageKey = storageService.buildKey(tenantId, category.name(), extension);
-        storageService.store(new java.io.ByteArrayInputStream(content), storageKey);
+        boolean encrypted = category == FileUpload.Category.PRESCRIPTION;
+        byte[] stored = encrypted ? crypto.sealFile(content, storageKey) : content;
+        storageService.store(new ByteArrayInputStream(stored), storageKey);
 
         FileUpload upload = new FileUpload();
         upload.setStorageKey(storageKey);
@@ -74,6 +90,7 @@ public class FileService {
         upload.setMimeType(mimeType);
         upload.setSizeBytes(content.length);
         upload.setCategory(category);
+        upload.setEncrypted(encrypted);
         upload.setRefType(refType);
         upload.setRefId(refId);
         upload.setUploadedBy(SecurityUtils.currentUserId());
@@ -98,17 +115,99 @@ public class FileService {
         if (!storageService.exists(upload.getStorageKey())) {
             throw new NotFoundException("File bytes for " + fileId + " are missing from storage");
         }
+        if (upload.getCategory() == FileUpload.Category.PRESCRIPTION) {
+            byte[] original = securePrescription(upload);
+            fileUploadRepository.incrementDownloadCount(fileId);
+            auditService.recordSensitive("FileUpload", fileId,
+                    AuditLog.Action.DOWNLOAD, "Viewed prescription file " + fileId);
+            return new FileContent(upload, new ByteArrayInputStream(original));
+        }
         fileUploadRepository.incrementDownloadCount(fileId);
 
         if (upload.getCategory() == FileUpload.Category.RECORDING) {
             auditService.recordSensitive("CallRecording", fileId,
                     AuditLog.Action.RECORDING_PLAY, "Played or downloaded recording file " + fileId);
-        } else if (upload.getCategory() == FileUpload.Category.PRESCRIPTION) {
-            auditService.recordSensitive("Prescription", upload.getRefId(),
-                    AuditLog.Action.DOWNLOAD, "Viewed prescription file " + fileId);
         }
 
-        return new FileContent(upload, storageService.read(upload.getStorageKey()));
+        InputStream content = upload.getCategory() == FileUpload.Category.RECORDING
+                ? storageService.readRecording(upload.getStorageKey())
+                : storageService.read(upload.getStorageKey());
+        return new FileContent(upload, content);
+    }
+
+    @Transactional
+    public int encryptExistingPrescriptions() {
+        int updated = 0;
+        long lastId = 0;
+        while (true) {
+            List<FileUpload> batch = fileUploadRepository.findTop50ByCategoryAndEncryptedFalseAndIdGreaterThanOrderById(
+                    FileUpload.Category.PRESCRIPTION, lastId);
+            if (batch.isEmpty()) {
+                return updated;
+            }
+            for (FileUpload upload : batch) {
+                lastId = upload.getId();
+                try {
+                    securePrescription(upload);
+                    updated++;
+                } catch (IllegalStateException ex) {
+                    log.warn("Prescription file {} could not be encrypted and can be retried", lastId, ex);
+                }
+            }
+        }
+    }
+
+    private byte[] securePrescription(FileUpload upload) {
+        String key = upload.getStorageKey();
+        byte[] stored;
+        try (InputStream content = storageService.read(key)) {
+            stored = readBytes(content, Math.addExact(upload.getSizeBytes(), crypto.sealedFileOverhead()));
+        } catch (IOException ex) {
+            throw new IllegalStateException("Failed to read prescription file", ex);
+        }
+        if (upload.isEncrypted() || crypto.isSealedFile(stored)) {
+            byte[] original = crypto.openFile(stored, key);
+            checkPrescriptionIntegrity(upload, original);
+            upload.setEncrypted(true);
+            return original;
+        }
+        checkPrescriptionIntegrity(upload, stored);
+        storageService.replace(new ByteArrayInputStream(crypto.sealFile(stored, key)), key);
+        upload.setEncrypted(true);
+        return stored;
+    }
+
+    private void checkPrescriptionIntegrity(FileUpload upload, byte[] content) {
+        String checksum = upload.getChecksumSha256();
+        if (content.length != upload.getSizeBytes() || (checksum != null && !checksum.equals(crypto.sha256Hex(content)))) {
+            throw new IllegalStateException("Prescription file does not match its stored size or checksum");
+        }
+    }
+
+    private byte[] readBytes(InputStream stream, long maximum) throws IOException {
+        byte[] bytes = stream.readNBytes(Math.toIntExact(Math.addExact(maximum, 1)));
+        if (bytes.length > maximum) {
+            throw new IllegalStateException("File exceeds its expected size");
+        }
+        return bytes;
+    }
+
+    @Transactional
+    public boolean archiveRecording(Long fileId, Instant archivedAt) {
+        var candidate = fileUploadRepository.findByIdAndDeletedAtIsNull(fileId);
+        if (candidate.isEmpty() || candidate.get().getCategory() != FileUpload.Category.RECORDING) {
+            return false;
+        }
+        FileUpload recording = candidate.get();
+        try {
+            storageService.archiveRecording(recording.getStorageKey());
+        } catch (IllegalStateException ex) {
+            log.warn("Recording file {} could not be archived and can be retried", fileId, ex);
+            return false;
+        }
+        recording.setArchivedAt(archivedAt);
+        recording.setPurgeAfter(null);
+        return true;
     }
 
     public record FileContent(FileUpload metadata, InputStream content) {
@@ -133,7 +232,7 @@ public class FileService {
         List<FileUpload> due = fileUploadRepository.findByPurgeAfterBeforeAndDeletedAtIsNull(asOf);
         int purged = 0;
         for (FileUpload upload : due) {
-            if (isLegallyRetained(upload)) {
+            if (upload.getCategory() == FileUpload.Category.RECORDING || isLegallyRetained(upload)) {
                 continue;
             }
             storageService.delete(upload.getStorageKey());
@@ -157,7 +256,6 @@ public class FileService {
 
     private LocalDate retentionFor(FileUpload.Category category) {
         return switch (category) {
-            case RECORDING -> LocalDate.now().plusDays(90);
             case IMPORT, EXPORT -> LocalDate.now().plusDays(30);
             case CHAT -> LocalDate.now().plusDays(365);
             default -> null;

@@ -59,6 +59,14 @@ public interface EmployeeRepository extends JpaRepository<Employee, Long>,
            """, nativeQuery = true)
     List<Employee> findBirthdaysInMonth(@Param("tenantId") long tenantId, @Param("month") int month);
 
+    @Query(value = """
+           select * from employees e
+           where e.tenant_id = :tenantId and e.deleted_at is null and e.status = 'ACTIVE'
+             and e.joined_on < :yearStart and extract(month from e.joined_on) = :month
+           """, nativeQuery = true)
+    List<Employee> findWorkAnniversariesInMonth(@Param("tenantId") long tenantId, @Param("month") int month,
+                                               @Param("yearStart") java.time.LocalDate yearStart);
+
     @Query("select e.id from Employee e where e.deletedAt is null and e.status = :status")
     List<Long> findIdsByStatus(@Param("status") Employee.Status status);
 }

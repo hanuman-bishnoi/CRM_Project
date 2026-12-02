@@ -8,6 +8,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.Table;
 import lombok.Getter;
 import lombok.Setter;
+import org.hibernate.annotations.DynamicUpdate;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -18,6 +19,7 @@ import java.time.LocalDate;
  */
 @Entity
 @Table(name = "file_uploads")
+@DynamicUpdate
 @Getter
 @Setter
 public class FileUpload extends TenantEntity {

@@ -153,7 +153,7 @@ public class PolicyService {
                 current.supersededById(), current.status(), acknowledgedAt);
     }
 
-    public List<Acknowledgement> acknowledgementReport(Long policyId, int page, int size) {
+    public List<Acknowledgement> acknowledgementReport(Long policyId, boolean pendingOnly, int page, int size) {
         requireEditor();
         PolicyView policy = adminView(policyId);
         return sql("""
@@ -165,9 +165,11 @@ public class PolicyService {
                 where e.tenant_id = :tenant and e.deleted_at is null and e.status in ('ACTIVE', 'ON_NOTICE')
                   and u.deleted_at is null and (:role is null or u.role_id = :role)
                   and (:branch is null or e.branch_id = :branch)
+                  and (not :pendingOnly or ack.id is null)
                 order by e.employee_code, e.id limit :size offset :offset
                 """).param("policy", policyId).param("version", policy.version())
                 .param("role", policy.appliesToRoleId(), Types.BIGINT).param("branch", policy.appliesToBranchId(), Types.BIGINT)
+                .param("pendingOnly", pendingOnly)
                 .param("size", size).param("offset", (long) page * size).query(Acknowledgement.class).list();
     }
 

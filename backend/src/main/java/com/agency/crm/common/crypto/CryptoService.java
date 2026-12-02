@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
 
@@ -28,6 +29,7 @@ public class CryptoService {
     private static final String TRANSFORMATION = "AES/GCM/NoPadding";
     private static final int IV_LENGTH = 12;
     private static final int TAG_BITS = 128;
+    private static final byte[] FILE_HEADER = "CRMENC1".getBytes(StandardCharsets.US_ASCII);
 
     private final CrmProperties properties;
     private final SecureRandom random = new SecureRandom();
@@ -100,11 +102,60 @@ public class CryptoService {
         }
     }
 
+    public int sealedFileOverhead() {
+        return FILE_HEADER.length + IV_LENGTH + TAG_BITS / Byte.SIZE;
+    }
+
+    public boolean isSealedFile(byte[] content) {
+        return content.length >= FILE_HEADER.length
+                && Arrays.equals(content, 0, FILE_HEADER.length, FILE_HEADER, 0, FILE_HEADER.length);
+    }
+
+    public byte[] sealFile(byte[] plaintext, String storageKey) {
+        byte[] iv = new byte[IV_LENGTH];
+        random.nextBytes(iv);
+        try {
+            return ByteBuffer.allocate(plaintext.length + sealedFileOverhead())
+                    .put(FILE_HEADER)
+                    .put(iv)
+                    .put(fileCipher(Cipher.ENCRYPT_MODE, iv, storageKey).doFinal(plaintext))
+                    .array();
+        } catch (GeneralSecurityException ex) {
+            throw new IllegalStateException("File encryption failed", ex);
+        }
+    }
+
+    public byte[] openFile(byte[] content, String storageKey) {
+        if (content.length < sealedFileOverhead() || !isSealedFile(content)) {
+            throw new IllegalStateException("Invalid encrypted file header");
+        }
+        int ciphertextOffset = FILE_HEADER.length + IV_LENGTH;
+        byte[] iv = Arrays.copyOfRange(content, FILE_HEADER.length, ciphertextOffset);
+        try {
+            return fileCipher(Cipher.DECRYPT_MODE, iv, storageKey)
+                    .doFinal(content, ciphertextOffset, content.length - ciphertextOffset);
+        } catch (GeneralSecurityException ex) {
+            throw new IllegalStateException("Encrypted file failed authentication", ex);
+        }
+    }
+
+    private Cipher fileCipher(int mode, byte[] iv, String storageKey) throws GeneralSecurityException {
+        Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+        cipher.init(mode, key, new GCMParameterSpec(TAG_BITS, iv));
+        cipher.updateAAD(FILE_HEADER);
+        cipher.updateAAD(storageKey.getBytes(StandardCharsets.UTF_8));
+        return cipher;
+    }
+
     /** SHA-256 hex, used for reset tokens and device fingerprints. */
     public String sha256Hex(String value) {
+        return sha256Hex(value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public String sha256Hex(byte[] value) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            return HexFormat.of().formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
+            return HexFormat.of().formatHex(digest.digest(value));
         } catch (GeneralSecurityException ex) {
             throw new IllegalStateException("SHA-256 unavailable", ex);
         }

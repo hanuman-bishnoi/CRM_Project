@@ -14,7 +14,7 @@ import java.util.Set;
 
 /**
  * Permission codes per role, cached in Redis for an hour
- * ({@code perm:{roleId}}). Invalidated whenever a role's permissions change,
+ * ({@code perm:v2:{roleId}}). Invalidated whenever a role's permissions change,
  * so a revoked permission takes effect on the next request rather than in an
  * hour.
  */

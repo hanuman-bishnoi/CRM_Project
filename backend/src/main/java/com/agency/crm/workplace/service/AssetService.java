@@ -93,6 +93,30 @@ public class AssetService {
         return require(id, false);
     }
 
+    public List<Asset> forEmployee(Long employeeId) {
+        var employee = employees.findByIdAndDeletedAtIsNull(employeeId)
+                .orElseThrow(() -> new NotFoundException("Employee", employeeId));
+        var caller = SecurityUtils.requireUser();
+        if (caller.getDataScope() != DataScope.ALL) {
+            boolean ownBranch = caller.getDataScope() == DataScope.BRANCH && caller.getBranchId() != null
+                    && caller.getBranchId().equals(employee.getBranchId());
+            if (!ownBranch && (employee.getUserId() == null || !scopes.canAccessOwner(employee.getUserId()))) {
+                throw new AccessDeniedDataScopeException();
+            }
+        }
+        return assetsHeldBy(employeeId);
+    }
+
+    public List<Asset> mine() {
+        return employees.findByUserIdAndDeletedAtIsNull(SecurityUtils.requireUserId())
+                .map(employee -> assetsHeldBy(employee.getId())).orElseGet(List::of);
+    }
+
+    private List<Asset> assetsHeldBy(Long employeeId) {
+        return sql(ASSET + " and current_holder_employee_id = :employee and status = 'ASSIGNED' order by id")
+                .param("employee", employeeId).query(Asset.class).list();
+    }
+
     @Transactional
     public Asset save(Long id, AssetRequest request) {
         assertAllScope();

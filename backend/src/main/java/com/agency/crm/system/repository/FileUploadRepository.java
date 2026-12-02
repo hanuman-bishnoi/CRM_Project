@@ -24,6 +24,9 @@ public interface FileUploadRepository extends JpaRepository<FileUpload, Long> {
 
     List<FileUpload> findByPurgeAfterBeforeAndDeletedAtIsNull(LocalDate date);
 
+    List<FileUpload> findTop50ByCategoryAndEncryptedFalseAndIdGreaterThanOrderById(
+            FileUpload.Category category, Long lastId);
+
     @Query("select coalesce(sum(f.sizeBytes), 0) from FileUpload f where f.deletedAt is null")
     long totalStorageBytes();
 

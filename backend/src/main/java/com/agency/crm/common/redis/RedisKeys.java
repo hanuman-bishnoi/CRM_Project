@@ -50,7 +50,7 @@ public final class RedisKeys {
     }
 
     public static String permissions(Long roleId) {
-        return "perm:" + roleId;
+        return "perm:v2:" + roleId;
     }
 
     public static String dashboard(Long userId, String type) {

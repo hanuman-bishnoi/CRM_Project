@@ -18,6 +18,7 @@ import com.agency.crm.support.service.SupportTicketService;
 import com.agency.crm.system.service.FileService;
 import com.agency.crm.task.service.TaskService;
 import com.agency.crm.telecaller.service.FollowUpService;
+import com.agency.crm.telecaller.service.RecordingArchiveService;
 import com.agency.crm.teleconsult.service.ConsultationSignalService;
 import com.agency.crm.workplace.service.AnnouncementService;
 import com.agency.crm.workplace.service.CelebrationService;
@@ -68,6 +69,7 @@ public class CrmJobScheduler {
     private final ChatService chat;
     private final RtcCallService voiceCalls;
     private final ConsultationSignalService consultationSignals;
+    private final RecordingArchiveService recordings;
 
     @Bean
     static ThreadPoolTaskScheduler taskScheduler(@Value("${spring.task.scheduling.pool.size:4}") int poolSize) {
@@ -124,6 +126,8 @@ public class CrmJobScheduler {
     @Scheduled(cron = "${crm.jobs.cleanup-cron}", zone = CRON_ZONE)
     void cleanup() {
         run("expired sessions", date -> sessions.purgeExpired(Instant.now()));
+        run("call recording archive", date -> recordings.archiveDue());
+        run("prescription file encryption", date -> files.encryptExistingPrescriptions());
         run("expired files", files::purgeExpired);
         run("expired chat messages", date -> chat.expire());
     }

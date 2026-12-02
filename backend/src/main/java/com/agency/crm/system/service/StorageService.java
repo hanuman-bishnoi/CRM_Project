@@ -13,6 +13,15 @@ public interface StorageService {
 
     InputStream read(String storageKey);
 
+    /** Atomically replaces the bytes of an existing file. */
+    void replace(InputStream content, String storageKey);
+
+    /** Compresses a recording in place while keeping the same storage key. */
+    void archiveRecording(String storageKey);
+
+    /** Opens a recording as its original audio bytes, including after archival. */
+    InputStream readRecording(String storageKey);
+
     boolean exists(String storageKey);
 
     void delete(String storageKey);

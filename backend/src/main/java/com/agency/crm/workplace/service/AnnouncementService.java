@@ -19,6 +19,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.Types;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 
@@ -65,6 +66,18 @@ public class AnnouncementService {
                 .param("size", size).param("offset", (long) page * size).query(Announcement.class).list();
     }
 
+    public List<Reader> readers(Long id, int page, int size) {
+        requireEditor(id);
+        return sql("""
+                select u.id as user_id, u.name, r.read_at, r.acknowledged_at
+                from announcement_reads r
+                join users u on u.tenant_id = r.tenant_id and u.id = r.user_id
+                where r.tenant_id = :tenant and r.announcement_id = :id and r.deleted_at is null
+                order by r.read_at desc, r.id desc limit :size offset :offset
+                """).param("id", id).param("size", size).param("offset", (long) page * size)
+                .query(Reader.class).list();
+    }
+
     @Transactional
     public Announcement create(AnnouncementRequest request) {
         var caller = SecurityUtils.requireUser();
@@ -106,6 +119,26 @@ public class AnnouncementService {
         }
         audit.record("Announcement", id, AuditLog.Action.CREATE, "Created announcement draft");
         return administrativeView(id);
+    }
+
+    @Transactional
+    boolean publishCelebration(Long employeeId, Notification.Type type, LocalDate date,
+                               OffsetDateTime expiry, String message) {
+        return sql("""
+                with published as (
+                    insert into announcements (tenant_id, title, body, category, status, published_at, expires_at,
+                        is_auto_generated, auto_source, auto_employee_id, auto_event_date, total_targets)
+                    select :tenant, :title, :body, 'CELEBRATION', 'PUBLISHED', now(), :expiry,
+                        true, :source, :employee, :date, count(*)
+                    from users where tenant_id = :tenant and status = 'ACTIVE' and deleted_at is null
+                    on conflict on constraint uq_celebration_announcement do nothing
+                    returning id
+                )
+                insert into announcement_targets (tenant_id, announcement_id, target_type)
+                select :tenant, id, 'ALL' from published
+                """).param("title", type == Notification.Type.BIRTHDAY ? "Birthday" : "Work anniversary")
+                .param("body", message).param("expiry", expiry)
+                .param("source", type.name()).param("employee", employeeId).param("date", date).update() == 1;
     }
 
     @Transactional
@@ -252,4 +285,5 @@ public class AnnouncementService {
             OffsetDateTime readAt, OffsetDateTime acknowledgedAt) {}
 
     public record ReadReceipt(OffsetDateTime readAt, OffsetDateTime acknowledgedAt) {}
+    public record Reader(Long userId, String name, OffsetDateTime readAt, OffsetDateTime acknowledgedAt) {}
 }

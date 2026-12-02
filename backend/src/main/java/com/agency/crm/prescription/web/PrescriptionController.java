@@ -17,10 +17,15 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.core.io.InputStreamResource;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -35,6 +40,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 @RestController
@@ -103,6 +109,20 @@ public class PrescriptionController {
     @PreAuthorize("hasAuthority('PRESCRIPTION_VIEW')")
     public PrescriptionResponse get(@PathVariable Long id) {
         return prescriptionService.get(id);
+    }
+
+    @GetMapping("/{id}/file")
+    @PreAuthorize("hasAuthority('PRESCRIPTION_VERIFY') or principal.admin")
+    public ResponseEntity<InputStreamResource> downloadFile(@PathVariable Long id) {
+        var file = prescriptionService.downloadFile(id);
+        var metadata = file.metadata();
+        String disposition = ContentDisposition.attachment()
+                .filename(metadata.getOriginalName(), StandardCharsets.UTF_8).build().toString();
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
+                .contentType(MediaType.parseMediaType(metadata.getMimeType()))
+                .contentLength(metadata.getSizeBytes())
+                .body(new InputStreamResource(file.content()));
     }
 
     @GetMapping("/{id}/verification-context")

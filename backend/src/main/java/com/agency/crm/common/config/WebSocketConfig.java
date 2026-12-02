@@ -1,6 +1,7 @@
 package com.agency.crm.common.config;
 
 import com.agency.crm.common.websocket.WebSocketAuthChannelInterceptor;
+import com.agency.crm.common.websocket.WebSocketExpirationHandler;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -11,6 +12,7 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBroker;
 import org.springframework.web.socket.config.annotation.StompEndpointRegistry;
 import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerConfigurer;
+import org.springframework.web.socket.config.annotation.WebSocketTransportRegistration;
 
 /**
  * STOMP over WebSocket for chat, notifications and WebRTC signalling
@@ -58,8 +60,14 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
         ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
         scheduler.setPoolSize(1);
         scheduler.setThreadNamePrefix("ws-heartbeat-");
-        scheduler.initialize();
+        scheduler.setRemoveOnCancelPolicy(true);
         return scheduler;
+    }
+
+    @Override
+    public void configureWebSocketTransport(WebSocketTransportRegistration registration) {
+        registration.addDecoratorFactory(handler -> new WebSocketExpirationHandler(
+                handler, webSocketHeartbeatScheduler()));
     }
 
     @Override

@@ -1,6 +1,16 @@
 package com.agency.crm;
 
+import com.agency.crm.common.config.CrmProperties;
+import com.agency.crm.common.security.JwtService;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.agency.crm.common.tenant.TenantContext;
+import com.agency.crm.system.entity.FileUpload;
+import com.agency.crm.system.service.FileService;
+import com.agency.crm.system.service.StorageService;
+import com.agency.crm.telecaller.service.RecordingArchiveService;
+import com.agency.crm.workplace.service.CelebrationService;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.security.Keys;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -9,23 +19,30 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.util.LinkedMultiValueMap;
 
+import java.io.ByteArrayInputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.Date;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -51,6 +68,12 @@ class WorkflowIntegrationTest {
     @Autowired private TestRestTemplate http;
     @Autowired private JdbcClient jdbc;
     @Autowired private PasswordEncoder passwordEncoder;
+    @Autowired private FileService files;
+    @Autowired private StorageService storage;
+    @Autowired private RecordingArchiveService recordingArchive;
+    @Autowired private CelebrationService celebrations;
+    @Autowired private CrmProperties properties;
+    @Autowired private JwtService jwtService;
     @LocalServerPort private int port;
 
     private Session admin;
@@ -106,6 +129,161 @@ class WorkflowIntegrationTest {
         } finally {
             socket.abort();
         }
+    }
+
+    @Test
+    void authenticatedWebSocketClosesWhenItsAccessTokenExpires() throws Exception {
+        var claims = jwtService.parse(staff.token(), JwtService.TYPE_ACCESS).orElseThrow();
+        var key = Keys.hmacShaKeyFor(properties.getSecurity().getJwt().getSecret().getBytes(StandardCharsets.UTF_8));
+        String token = Jwts.builder()
+                .claims(claims)
+                .expiration(Date.from(Instant.now().plusSeconds(4)))
+                .signWith(key, Jwts.SIG.HS512)
+                .compact();
+        BlockingQueue<String> inbox = new LinkedBlockingQueue<>();
+        WebSocket socket = connect(inbox);
+        try {
+            send(socket, "CONNECT\naccept-version:1.2\nhost:localhost\nAuthorization:Bearer " + token + "\n\n");
+            assertThat(inbox.poll(5, TimeUnit.SECONDS)).startsWith("CONNECTED");
+            assertThat(inbox.poll(6, TimeUnit.SECONDS)).isEqualTo("CLOSED 1008 Access token expired");
+        } finally {
+            socket.abort();
+        }
+    }
+
+    @Test
+    void hrCanToggleDeduplicatedCelebrationAnnouncements() {
+        String email = "integration-hr@example.test";
+        jdbc.sql("""
+                insert into users (tenant_id, name, email, phone, password_hash, role_id)
+                select tenant_id, 'Synthetic HR', :email, '6000000035', :hash, id
+                from roles where code = 'HR' and deleted_at is null
+                """).param("email", email).param("hash", passwordEncoder.encode(STAFF_PASSWORD)).update();
+        Session hr = login(email, STAFF_PASSWORD);
+        var now = LocalDate.now(ZoneId.of("Asia/Kolkata"));
+        long tenantId = jdbc.sql("select id from tenants where code = 'default'").query(Long.class).single();
+        long employee = jdbc.sql("""
+                insert into employees (tenant_id, user_id, employee_code, first_name, joined_on, date_of_birth)
+                values (:tenant, :user, 'INTEGRATION-BIRTHDAY', 'Synthetic birthday', :joined, :birthday)
+                returning id
+                """).param("tenant", tenantId).param("user", hr.id()).param("joined", now)
+                .param("birthday", now.minusYears(35)).query(Long.class).single();
+        String settingsPath = "/celebrations/settings/auto-announcement";
+        assertThat(request(HttpMethod.PUT, settingsPath, staff, Map.of("enabled", false)).getStatusCode())
+                .isEqualTo(HttpStatus.FORBIDDEN);
+        require(HttpStatus.OK, request(HttpMethod.PUT, settingsPath, hr, Map.of("enabled", false)));
+        assertThat(TenantContext.callWith(tenantId, () -> celebrations.notifyToday(now))).isEqualTo(1);
+        require(HttpStatus.OK, request(HttpMethod.PUT, settingsPath, hr, Map.of("enabled", true)));
+        assertThat(TenantContext.callWith(tenantId, () -> celebrations.notifyToday(now))).isEqualTo(1);
+        assertThat(TenantContext.callWith(tenantId, () -> celebrations.notifyToday(now))).isZero();
+        assertThat(jdbc.sql("""
+                select body from announcements where tenant_id = :tenant and auto_employee_id = :employee
+                """).param("tenant", tenantId).param("employee", employee).query(String.class).single())
+                .isEqualTo("Happy birthday, Synthetic birthday!");
+    }
+
+    @Test
+    void prescriptionUploadAndLegacyBackfillProtectFilesAtRest() throws Exception {
+        long patient = jdbc.sql("""
+                insert into patients (tenant_id, patient_code, name, phone)
+                select id, 'INTEGRATION-FILE', 'Synthetic patient', '6000000034' from tenants where code = 'default'
+                returning id
+                """).query(Long.class).single();
+        byte[] original = "%PDF-1.4\nSynthetic prescription fixture\n%%EOF".getBytes(StandardCharsets.US_ASCII);
+        HttpHeaders metaHeaders = new HttpHeaders();
+        metaHeaders.setContentType(MediaType.APPLICATION_JSON);
+        var parts = new LinkedMultiValueMap<String, Object>();
+        parts.add("meta", new HttpEntity<>(Map.of("patientId", patient, "doctorNameRaw", "Synthetic doctor",
+                "doctorRegNoRaw", "SYNTHETIC", "issuedOn", LocalDate.now().toString()), metaHeaders));
+        parts.add("file", new ByteArrayResource(original) {
+            @Override
+            public String getFilename() {
+                return "prescription.pdf";
+            }
+        });
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(admin.token());
+        headers.setContentType(MediaType.MULTIPART_FORM_DATA);
+        var prescription = require(HttpStatus.CREATED, http.exchange("/api/v1/prescriptions",
+                HttpMethod.POST, new HttpEntity<>(parts, headers), JsonNode.class));
+        long fileId = prescription.path("fileId").asLong();
+        var file = jdbc.sql("select tenant_id, storage_key, is_encrypted from file_uploads where id = :id")
+                .param("id", fileId).query().singleRow();
+        String key = (String) file.get("storage_key");
+        assertThat(file.get("is_encrypted")).isEqualTo(true);
+        try (var content = storage.read(key)) {
+            assertThat(content.readNBytes(7)).isEqualTo("CRMENC1".getBytes(StandardCharsets.US_ASCII));
+        }
+
+        // Simulate a file uploaded by the release before encryption.
+        storage.replace(new ByteArrayInputStream(original), key);
+        jdbc.sql("update file_uploads set is_encrypted = false where id = :id").param("id", fileId).update();
+        long tenantId = ((Number) file.get("tenant_id")).longValue();
+        assertThat(TenantContext.callWith(tenantId, files::encryptExistingPrescriptions)).isEqualTo(1);
+        assertThat(TenantContext.callWith(tenantId, files::encryptExistingPrescriptions)).isZero();
+
+        String path = "/prescriptions/" + prescription.path("id").asLong() + "/file";
+        assertThat(request(HttpMethod.GET, path, staff, null).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        headers.remove(HttpHeaders.CONTENT_TYPE);
+        var downloaded = http.exchange("/api/v1" + path, HttpMethod.GET, new HttpEntity<>(headers), byte[].class);
+        assertThat(downloaded.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(downloaded.getBody()).isEqualTo(original);
+        try (var content = storage.read(key)) {
+            byte[] tampered = content.readAllBytes();
+            tampered[tampered.length - 1] ^= 1;
+            storage.replace(new ByteArrayInputStream(tampered), key);
+        }
+        assertThat(request(HttpMethod.GET, path, admin, null).getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+    }
+
+    @Test
+    void oldRecordingIsArchivedAndPlaybackRetainsTheOriginalAudio() {
+        long tenantId = jdbc.sql("select id from tenants where code = 'default'").query(Long.class).single();
+        byte[] audio = new byte[2048];
+        byte[] header = "RIFF0000WAVE".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        System.arraycopy(header, 0, audio, 0, header.length);
+        long fileId = TenantContext.callWith(tenantId, () -> files.storeGenerated(audio, "fixture.wav", "wav",
+                "audio/wav", FileUpload.Category.RECORDING, "CALL_LOG", null).getId());
+        long callId = jdbc.sql("""
+                with saved as (insert into call_recordings (tenant_id, file_id, size_bytes, uploaded_at, consent_captured)
+                    values (:tenant, :file, :size, now() - interval '91 days', true) returning id)
+                insert into call_logs (tenant_id, user_id, started_at, status, recording_id)
+                select :tenant, :user, now() - interval '91 days', 'CONNECTED', saved.id from saved returning id
+                """).param("tenant", tenantId).param("file", fileId).param("user", admin.id())
+                .param("size", audio.length).query(Long.class).single();
+        jdbc.sql("update file_uploads set purge_after = current_date - 1 where id = :id")
+                .param("id", fileId).update();
+
+        TenantContext.callWith(tenantId, () -> files.purgeExpired(LocalDate.now()));
+        assertThat(TenantContext.callWith(tenantId, recordingArchive::archiveDue)).isEqualTo(1);
+        assertThat(TenantContext.callWith(tenantId, recordingArchive::archiveDue)).isZero();
+        var metadata = TenantContext.callWith(tenantId, () -> files.getMetadata(fileId));
+        assertThat(metadata.getArchivedAt()).isNotNull();
+        assertThat(metadata.getPurgeAfter()).isNull();
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(admin.token());
+        String uri = "/api/v1/calls/" + callId + "/recording";
+        var playback = http.exchange(uri, HttpMethod.GET, new HttpEntity<>(headers), byte[].class);
+        assertThat(playback.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(playback.getBody()).isEqualTo(audio);
+        assertThat(request(HttpMethod.GET, "/calls/" + callId + "/recording", staff, null).getStatusCode())
+                .isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
+    @Test
+    void duplicateCheckDoesNotRevealAnotherUsersLeadDetails() {
+        long leadId = jdbc.sql("""
+                insert into leads (tenant_id, name, phone, status_id, assigned_to)
+                select tenant_id, 'Private lead', '6000000031', id, :owner from lead_statuses
+                where is_default order by id limit 1 returning id
+                """).param("owner", admin.id()).query(Long.class).single();
+        String path = "/leads/check-duplicate?phone=6000000031";
+        JsonNode ownCheck = require(HttpStatus.OK, request(HttpMethod.GET, path, admin, null));
+        assertThat(ownCheck.path("matches").get(0).path("id").asLong()).isEqualTo(leadId);
+        JsonNode scopedCheck = require(HttpStatus.OK, request(HttpMethod.GET, path, staff, null));
+        assertThat(scopedCheck.path("duplicate").asBoolean()).isTrue();
+        assertThat(scopedCheck.path("matches").size()).isZero();
     }
 
     @Test
@@ -210,8 +388,9 @@ class WorkflowIntegrationTest {
                     select tenant_id, 'Synthetic doctor', 'integration-doctor@example.test', '6000000024', :hash, id
                     from roles where code = 'DOCTOR' returning tenant_id, id
                 )
-                insert into doctors (tenant_id, user_id, name, registration_no, is_verified, consultation_fee, payout_percent)
-                select tenant_id, id, 'Synthetic doctor', 'TEST-INTEGRATION', true, 400, 50 from account returning id
+                insert into doctors (tenant_id, user_id, name, registration_no, is_verified, can_e_prescribe,
+                    consultation_fee, payout_percent)
+                select tenant_id, id, 'Synthetic doctor', 'TEST-INTEGRATION', true, true, 400, 50 from account returning id
                 """).param("hash", passwordEncoder.encode(STAFF_PASSWORD)).query(Long.class).single();
         Session doctor = login("integration-doctor@example.test", STAFF_PASSWORD);
         long patient = jdbc.sql("""
@@ -248,6 +427,12 @@ class WorkflowIntegrationTest {
         assertThat(jdbc.sql("select chief_complaint_enc from consultation_notes where appointment_id = :id")
                 .param("id", appointment.path("id").asLong()).query(String.class).single()).startsWith("enc:v1:");
         assertThat(request(HttpMethod.GET, path + "/notes", admin, null).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        var prescription = Map.of("patientId", patient, "doctorId", doctorId, "source", "E_PRESCRIPTION",
+                "issuedOn", LocalDate.now().toString(), "items", java.util.List.of(Map.of("medicineNameRaw", "Synthetic")));
+        assertThat(request(HttpMethod.POST, "/prescriptions", admin, prescription).getStatusCode())
+                .isEqualTo(HttpStatus.FORBIDDEN);
+        var created = require(HttpStatus.CREATED, request(HttpMethod.POST, "/prescriptions", doctor, prescription));
+        assertThat(created.path("doctorId").asLong()).isEqualTo(doctorId);
     }
 
     private WebSocket connect(BlockingQueue<String> inbox) {
@@ -266,6 +451,12 @@ class WorkflowIntegrationTest {
                             frame.setLength(0);
                         }
                         socket.request(1);
+                        return null;
+                    }
+
+                    @Override
+                    public java.util.concurrent.CompletionStage<?> onClose(WebSocket socket, int code, String reason) {
+                        inbox.add("CLOSED " + code + " " + reason);
                         return null;
                     }
                 }).join();
