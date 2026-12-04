@@ -27,6 +27,12 @@ Staff manage appointments at `/api/v1/teleconsultations`. The patient client exc
 
 Set `CRM_PASSWORD_RESET_EMAIL_ENABLED=true` with the SMTP settings, `CRM_PASSWORD_RESET_FROM` and the HTTPS `CRM_PASSWORD_RESET_URL` served by your client. The backend sends a link containing the single-use token after the database transaction commits. The client submits that token and the new password to `POST /api/v1/auth/reset-password`.
 
+## Lead and patient intake
+
+Open **Leads → Import leads** to map spreadsheet columns, validate the rows, review the counts and then import. Use **Review duplicates** to compare, merge or keep matching records. Merge requires a common owner and stops if the records reference conflicting patient, customer, campaign or chat records.
+
+Staff with prescription upload permission can generate a link from a patient record. The link expires after 30 minutes and accepts a single photo or PDF. The patient submits through the public upload screen, and the file goes to the pharmacist queue in encrypted storage.
+
 ## Backups
 
 Install [age](https://github.com/FiloSottile/age) on the Docker host. Generate a backup key pair and store the recovery identity separately from the backup host. Set `CRM_BACKUP_AGE_RECIPIENT` to its public key and `CRM_BACKUP_DIR` to a dedicated absolute path. Schedule `bash infra/postgres/backup.sh` daily. The script encrypts the database dump and file archive as they are written. Backups created by this script expire after 30 days by default. `CRM_BACKUP_RETENTION_DAYS` overrides the default. Review any earlier plaintext backups separately.

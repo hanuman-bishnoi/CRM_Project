@@ -12,10 +12,15 @@ import com.agency.crm.auth.service.SessionService;
 import com.agency.crm.auth.service.TwoFactorService;
 import com.agency.crm.auth.service.UserService;
 import com.agency.crm.common.web.ActionResponse;
+import com.agency.crm.common.web.BulkResult;
+import com.agency.crm.common.exception.BusinessRuleException;
 import com.agency.crm.common.web.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -96,6 +101,19 @@ public class UserController {
     public UserResponse updateStatus(@PathVariable Long id, @Valid @RequestBody UpdateStatusRequest request) {
         return userService.updateStatus(id, request);
     }
+
+    @PatchMapping("/bulk/status")
+    @PreAuthorize("hasAuthority('USER_EDIT')")
+    public BulkResult bulkStatus(@Valid @RequestBody BulkStatusRequest request) {
+        if (request.status() != User.Status.ACTIVE && request.status() != User.Status.INACTIVE) {
+            throw new BusinessRuleException("BULK_USER_STATUS", "Select Active or Inactive");
+        }
+        var update = new UpdateStatusRequest(request.status().name(), request.reason());
+        return BulkResult.apply(request.ids(), id -> userService.updateStatus(id, update));
+    }
+
+    public record BulkStatusRequest(@NotNull @Size(min = 1, max = 50) List<@NotNull @Positive Long> ids,
+                                    @NotNull User.Status status, @Size(max = 200) String reason) {}
 
     @PostMapping("/{id}/unlock")
     @PreAuthorize("hasAuthority('USER_EDIT')")

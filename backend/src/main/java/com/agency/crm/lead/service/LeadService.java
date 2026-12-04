@@ -101,6 +101,7 @@ public class LeadService {
     private final AuditService auditService;
     private final SettingsService settingsService;
     private final StringRedisTemplate redis;
+    private final LeadDuplicateService duplicateService;
 
     // ------------------------------------------------------------- queries
 
@@ -193,9 +194,14 @@ public class LeadService {
         }
 
         try {
-            List<Lead> duplicates = leadRepository.findPossibleDuplicates(phone,
-                    request.email() == null ? "" : request.email());
-            if (!duplicates.isEmpty() && !request.forceCreate()) {
+            var duplicates = new java.util.LinkedHashSet<>(leadRepository.findPossibleDuplicates(phone,
+                    request.email() == null ? "" : request.email()));
+            if (request.altPhone() != null && !request.altPhone().isBlank() && !request.altPhone().equals(phone)) {
+                duplicates.addAll(leadRepository.findPossibleDuplicates(request.altPhone(), ""));
+            }
+            boolean keepDuplicate = request.forceCreate() && !duplicates.isEmpty()
+                    && SecurityUtils.hasPermission("LEAD_MERGE") && duplicates.stream().allMatch(this::canViewDuplicate);
+            if (!duplicates.isEmpty() && !keepDuplicate) {
                 Long existingId = duplicates.stream().filter(this::canViewDuplicate).map(Lead::getId)
                         .findFirst().orElse(null);
                 throw new DuplicateException("A lead with this phone or email already exists",
@@ -212,6 +218,7 @@ public class LeadService {
             Lead lead = new Lead();
             lead.setName(request.name().trim());
             lead.setPhone(phone);
+            lead.setDuplicateKept(keepDuplicate);
             lead.setAltPhone(blankToNull(request.altPhone()));
             lead.setEmail(blankToNull(request.email()));
             lead.setSourceId(source.getId());
@@ -245,6 +252,10 @@ public class LeadService {
                     "Created lead " + saved.getName());
 
             leadRepository.save(saved);
+            if (keepDuplicate) {
+                leadRepository.flush();
+                duplicates.forEach(existing -> duplicateService.recordKept(saved.getId(), existing.getId()));
+            }
             return toResponse(saved);
         } finally {
             redis.delete(lockKey);
@@ -428,6 +439,10 @@ public class LeadService {
     public void restore(Long id) {
         Lead lead = leadRepository.findById(id)
                 .orElseThrow(() -> new NotFoundException(ENTITY, id));
+        dataScopeResolver.assertCanAccessOwner(lead.getAssignedTo());
+        if (lead.getMergedIntoId() != null) {
+            throw new BusinessRuleException("LEAD_MERGED", "This lead was merged into lead " + lead.getMergedIntoId());
+        }
         lead.restore();
         leadRepository.save(lead);
         auditService.record(ENTITY, id, AuditLog.Action.RESTORE, "Restored lead " + lead.getName());

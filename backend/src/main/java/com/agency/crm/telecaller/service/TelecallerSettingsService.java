@@ -3,6 +3,7 @@ package com.agency.crm.telecaller.service;
 import com.agency.crm.common.exception.BusinessRuleException;
 import com.agency.crm.common.exception.DuplicateException;
 import com.agency.crm.common.exception.NotFoundException;
+import com.agency.crm.common.tenant.TenantContext;
 import com.agency.crm.telecaller.dto.TelecallerDtos.DispositionRequest;
 import com.agency.crm.telecaller.dto.TelecallerDtos.DispositionResponse;
 import com.agency.crm.telecaller.dto.TelecallerDtos.ScriptRequest;
@@ -16,9 +17,12 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Objects;
+import java.time.OffsetDateTime;
 
 /** Dispositions and call scripts (blueprint screens TC-09, TC-10, TC-14). */
 @Service
@@ -35,6 +39,7 @@ public class TelecallerSettingsService {
     private final CallScriptRepository scriptRepository;
     private final CallLogRepository callLogRepository;
     private final ObjectMapper objectMapper;
+    private final JdbcClient jdbc;
 
     // ------------------------------------------------------- dispositions
 
@@ -110,6 +115,23 @@ public class TelecallerSettingsService {
                 .orElseThrow(() -> new NotFoundException("Call script", id)));
     }
 
+    public List<RevisionSummary> listRevisions(Long id) {
+        getScript(id);
+        return jdbc.sql("""
+                select version_no, title, revised_at from call_script_revisions
+                where tenant_id = :tenant and script_id = :id order by version_no desc limit 100
+                """).param("tenant", TenantContext.require()).param("id", id).query(RevisionSummary.class).list();
+    }
+
+    public ScriptRevision getRevision(Long id, int version) {
+        getScript(id);
+        return jdbc.sql("""
+                select version_no, title, body_html, cast(variables as text) as variables, compliance_note, revised_at
+                from call_script_revisions where tenant_id = :tenant and script_id = :id and version_no = :version
+                """).param("tenant", TenantContext.require()).param("id", id).param("version", version)
+                .query(ScriptRevision.class).optional().orElseThrow(() -> new NotFoundException("Call script revision"));
+    }
+
     @Transactional
     public ScriptResponse createScript(ScriptRequest request) {
         CallScript script = new CallScript();
@@ -122,13 +144,22 @@ public class TelecallerSettingsService {
     public ScriptResponse updateScript(Long id, ScriptRequest request) {
         CallScript script = scriptRepository.findByIdAndDeletedAtIsNull(id)
                 .orElseThrow(() -> new NotFoundException("Call script", id));
-        boolean bodyChanged = !request.bodyHtml().equals(script.getBodyHtml());
+        String oldBody = script.getBodyHtml();
+        String oldTitle = script.getTitle();
+        String oldVariables = script.getVariables();
+        String oldCompliance = script.getComplianceNote();
         applyScript(script, request);
-        if (bodyChanged) {
+        if (!Objects.equals(oldBody, script.getBodyHtml()) || !Objects.equals(oldTitle, script.getTitle())
+                || !readList(oldVariables).equals(readList(script.getVariables()))
+                || !Objects.equals(oldCompliance, script.getComplianceNote())) {
             script.setVersionNo(script.getVersionNo() + 1);
         }
         return toScriptResponse(scriptRepository.save(script));
     }
+
+    public record RevisionSummary(int versionNo, String title, OffsetDateTime revisedAt) {}
+    public record ScriptRevision(int versionNo, String title, String bodyHtml, String variables,
+                                 String complianceNote, OffsetDateTime revisedAt) {}
 
     @Transactional
     public void deleteScript(Long id) {

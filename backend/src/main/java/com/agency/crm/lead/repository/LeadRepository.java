@@ -1,11 +1,13 @@
 package com.agency.crm.lead.repository;
 
 import com.agency.crm.lead.entity.Lead;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -17,7 +19,9 @@ public interface LeadRepository extends JpaRepository<Lead, Long>, JpaSpecificat
 
     Optional<Lead> findByIdAndDeletedAtIsNull(Long id);
 
-    Optional<Lead> findByPhoneAndDeletedAtIsNull(String phone);
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select l from Lead l where l.id in :ids and l.deletedAt is null order by l.id")
+    List<Lead> lockActiveLeads(@Param("ids") List<Long> ids);
 
     /** Duplicate detection on phone or email (blueprint module 3). */
     @Query("""

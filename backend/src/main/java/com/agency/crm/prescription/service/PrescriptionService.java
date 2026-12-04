@@ -103,7 +103,20 @@ public class PrescriptionService {
         if (source == Prescription.Source.E_PRESCRIPTION) {
             assertCanIssueEPrescription(request.doctorId());
         }
+        return toResponse(storeUpload(request, file, patient, source));
+    }
 
+    void uploadFromPatientLink(Long patientId, MultipartFile file) {
+        Patient patient = patientService.getEntity(patientId);
+        if (file.isEmpty() || patient.getStatus() != Patient.Status.ACTIVE) {
+            throw new BusinessRuleException("PRESCRIPTION_UPLOAD_UNAVAILABLE", "Select a valid prescription file for an active patient");
+        }
+        var request = new PrescriptionRequest(patientId, null, null, null, null, null, null,
+                "UPLOAD", "PATIENT", null, null, null, null, 0, null);
+        storeUpload(request, file, patient, Prescription.Source.UPLOAD);
+    }
+
+    private Prescription storeUpload(PrescriptionRequest request, MultipartFile file, Patient patient, Prescription.Source source) {
         Long fileId = request.fileId();
         if (file != null && !file.isEmpty()) {
             FileUpload stored = fileService.upload(file, FileUpload.Category.PRESCRIPTION,
@@ -153,7 +166,7 @@ public class PrescriptionService {
         auditService.recordSensitive("Prescription", saved.getId(), AuditLog.Action.CREATE,
                 "Uploaded prescription " + saved.getPrescriptionNo()
                         + " for patient " + patient.getPatientCode());
-        return toResponse(saved);
+        return saved;
     }
 
     private void assertCanIssueEPrescription(Long doctorId) {

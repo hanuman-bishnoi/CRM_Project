@@ -76,6 +76,18 @@ public class TelecallerSettingsController {
         return settingsService.getScript(id);
     }
 
+    @GetMapping("/scripts/{id}/revisions")
+    @PreAuthorize("hasAuthority('CALL_SCRIPT_VIEW')")
+    public List<TelecallerSettingsService.RevisionSummary> revisions(@PathVariable Long id) {
+        return settingsService.listRevisions(id);
+    }
+
+    @GetMapping("/scripts/{id}/revisions/{version}")
+    @PreAuthorize("hasAuthority('CALL_SCRIPT_VIEW')")
+    public TelecallerSettingsService.ScriptRevision revision(@PathVariable Long id, @PathVariable int version) {
+        return settingsService.getRevision(id, version);
+    }
+
     @PostMapping("/scripts")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasAuthority('CALL_SCRIPT_CREATE')")

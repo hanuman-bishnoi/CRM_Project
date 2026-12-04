@@ -206,7 +206,7 @@ public class TaskService {
     // ------------------------------------------------------------ comments
 
     public List<CommentResponse> comments(Long taskId) {
-        requireTask(taskId);
+        assertCanEdit(requireTask(taskId));
         return commentRepository.findByTaskIdAndDeletedAtIsNullOrderByCreatedAtAsc(taskId).stream()
                 .map(this::toCommentResponse)
                 .toList();
@@ -215,12 +215,14 @@ public class TaskService {
     @Transactional
     public CommentResponse addComment(Long taskId, CommentRequest request) {
         Task task = requireTask(taskId);
+        assertCanEdit(task);
 
         TaskComment comment = new TaskComment();
         comment.setTaskId(taskId);
         comment.setComment(request.comment().trim());
         comment.setMentions(writeJson(request.mentions()));
         TaskComment saved = commentRepository.save(comment);
+        auditService.record("Task", taskId, AuditLog.Action.CREATE, "Added task comment");
 
         // Notify the other party plus anyone @mentioned.
         List<Long> recipients = new ArrayList<>();
@@ -247,7 +249,7 @@ public class TaskService {
     // --------------------------------------------------------- attachments
 
     public List<AttachmentResponse> attachments(Long taskId) {
-        requireTask(taskId);
+        assertCanEdit(requireTask(taskId));
         return attachmentRepository.findByTaskIdAndDeletedAtIsNull(taskId).stream()
                 .map(attachment -> new AttachmentResponse(attachment.getId(),
                         attachment.getFileId(), attachment.getCaption(),
@@ -257,7 +259,7 @@ public class TaskService {
 
     @Transactional
     public AttachmentResponse addAttachment(Long taskId, MultipartFile file, String caption) {
-        requireTask(taskId);
+        assertCanEdit(requireTask(taskId));
         FileUpload stored = fileService.upload(file, FileUpload.Category.DOCUMENT, "TASK", taskId);
 
         TaskAttachment attachment = new TaskAttachment();
@@ -265,6 +267,7 @@ public class TaskService {
         attachment.setFileId(stored.getId());
         attachment.setCaption(caption);
         TaskAttachment saved = attachmentRepository.save(attachment);
+        auditService.record("Task", taskId, AuditLog.Action.CREATE, "Added task attachment");
 
         return new AttachmentResponse(saved.getId(), saved.getFileId(), saved.getCaption(),
                 saved.getCreatedBy(), saved.getCreatedAt());
@@ -274,9 +277,20 @@ public class TaskService {
     public void deleteAttachment(Long attachmentId) {
         TaskAttachment attachment = attachmentRepository.findByIdAndDeletedAtIsNull(attachmentId)
                 .orElseThrow(() -> new NotFoundException("Attachment", attachmentId));
+        assertCanEdit(requireTask(attachment.getTaskId()));
         attachment.softDelete();
         attachmentRepository.save(attachment);
         fileService.softDelete(attachment.getFileId());
+        auditService.record("Task", attachment.getTaskId(), AuditLog.Action.DELETE, "Removed task attachment");
+    }
+
+    @Transactional
+    public FileService.FileContent downloadAttachment(Long taskId, Long attachmentId) {
+        assertCanEdit(requireTask(taskId));
+        TaskAttachment attachment = attachmentRepository.findByIdAndDeletedAtIsNull(attachmentId)
+                .filter(candidate -> taskId.equals(candidate.getTaskId()))
+                .orElseThrow(() -> new NotFoundException("Attachment", attachmentId));
+        return fileService.download(attachment.getFileId());
     }
 
     // ------------------------------------------------------------- queries
@@ -323,11 +337,23 @@ public class TaskService {
     }
 
     public TaskResponse get(Long id) {
-        return toResponse(requireTask(id));
+        Task task = requireTask(id);
+        assertCanEdit(task);
+        return toResponse(task);
     }
+
+    public Page<TaskActivity> activity(Long id, Pageable pageable) {
+        assertCanEdit(requireTask(id));
+        return auditService.forEntity("Task", id, pageable)
+                .map(log -> new TaskActivity(log.getId(), log.getAction(), log.getDescription(),
+                        log.getUserName(), log.getCreatedAt()));
+    }
+
+    public record TaskActivity(Long id, AuditLog.Action action, String description, String userName, Instant createdAt) {}
 
     public List<TaskListItem> forEntity(String refType, Long refId) {
         return taskRepository.findByRefTypeAndRefIdAndDeletedAtIsNull(refType, refId).stream()
+                .filter(this::canAccessTask)
                 .map(this::toListItem)
                 .toList();
     }
@@ -461,14 +487,13 @@ public class TaskService {
     // ------------------------------------------------------------ helpers
 
     private void assertCanEdit(Task task) {
-        if (task.getAssignedTo().equals(SecurityUtils.currentUserId())) {
-            return;
-        }
-        if (task.getAssignedBy() != null
-                && task.getAssignedBy().equals(SecurityUtils.currentUserId())) {
-            return;
-        }
-        dataScopeResolver.assertCanAccessOwner(task.getAssignedTo());
+        if (!canAccessTask(task)) throw new com.agency.crm.common.exception.AccessDeniedDataScopeException();
+    }
+
+    private boolean canAccessTask(Task task) {
+        Long caller = SecurityUtils.requireUserId();
+        return caller.equals(task.getAssignedTo()) || caller.equals(task.getAssignedBy())
+                || dataScopeResolver.canAccessOwner(task.getAssignedTo());
     }
 
     private void notifyAssignee(Task task) {

@@ -287,6 +287,157 @@ class WorkflowIntegrationTest {
     }
 
     @Test
+    void leadImportPreviewMatchesCommitAndErrorWorkbook() {
+        var parts = new LinkedMultiValueMap<String, Object>();
+        parts.add("file", new ByteArrayResource(("Name,Phone,Email\n"
+                + "Synthetic imported lead,6000000051,import@example.test\n"
+                + "Wrong phone,123,person@example.test\n"
+                + "Repeated lead,6000000051,repeat@example.test\n").getBytes(StandardCharsets.UTF_8)) {
+            @Override
+            public String getFilename() {
+                return "leads.csv";
+            }
+        });
+        var headers = new HttpHeaders();
+        headers.setBearerAuth(admin.token());
+        headers.setContentType(MediaType.MULTIPART_FORM_DATA);
+        var upload = require(HttpStatus.OK, http.exchange("/api/v1/leads/import", HttpMethod.POST,
+                new HttpEntity<>(parts, headers), JsonNode.class));
+        long id = upload.path("batchId").asLong();
+        var mapping = Map.of("batchId", id, "columnMapping", Map.of("Name", "name", "Phone", "phone", "Email", "email"),
+                "skipDuplicates", true);
+        var preview = require(HttpStatus.OK, request(HttpMethod.POST, "/leads/import/validate", admin, mapping));
+        assertThat(preview.path("validRows").asInt()).isEqualTo(1);
+        assertThat(preview.path("invalidRows").asInt()).isEqualTo(1);
+        assertThat(preview.path("duplicateRows").asInt()).isEqualTo(1);
+        assertThat(jdbc.sql("select count(*) from leads where import_batch_id = :id").param("id", id).query(Long.class).single())
+                .isZero();
+        var result = require(HttpStatus.OK, request(HttpMethod.POST, "/leads/import/process", admin, mapping));
+        assertThat(result.path("successRows").asInt()).isEqualTo(1);
+        assertThat(result.path("failedRows").asInt()).isEqualTo(1);
+        assertThat(result.path("duplicateRows").asInt()).isEqualTo(1);
+        assertThat(request(HttpMethod.POST, "/leads/import/process", admin, mapping).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        headers.remove(HttpHeaders.CONTENT_TYPE);
+        var report = http.exchange("/api/v1/leads/import/" + id + "/errors.xlsx", HttpMethod.GET,
+                new HttpEntity<>(headers), byte[].class);
+        assertThat(report.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(report.getBody()).startsWith((byte)'P', (byte)'K');
+        var exported = http.exchange("/api/v1/leads/export?format=csv&fields=name,phone&query=Synthetic+imported",
+                HttpMethod.GET, new HttpEntity<>(headers), String.class);
+        assertThat(exported.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(exported.getBody()).contains("\"Name\",\"Phone\"");
+    }
+
+    @Test
+    void duplicateReviewCanKeepBothOrMergeWhileRetainingNotes() {
+        long source = jdbc.sql("select id from lead_sources where code = 'MANUAL' and deleted_at is null")
+                .query(Long.class).single();
+        var base = Map.of("name", "Synthetic duplicate", "phone", "6000000052", "sourceId", source);
+        var canonical = require(HttpStatus.CREATED, request(HttpMethod.POST, "/leads", admin, base));
+        assertThat(request(HttpMethod.POST, "/leads", admin, base).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        var force = new java.util.HashMap<String, Object>(base);
+        force.put("forceCreate", true);
+        long kept = require(HttpStatus.CREATED, request(HttpMethod.POST, "/leads", admin, force)).path("id").asLong();
+        long canonicalId = canonical.path("id").asLong();
+        assertThat(require(HttpStatus.OK, request(HttpMethod.GET, "/leads/duplicates", admin, null)).findValuesAsText("rightId"))
+                .doesNotContain(Long.toString(kept));
+        require(HttpStatus.CREATED, request(HttpMethod.POST, "/leads/" + kept + "/notes", admin, Map.of("note", "Keep this note")));
+        require(HttpStatus.OK, request(HttpMethod.POST, "/leads/duplicates/merge", admin, Map.of("keepId", canonicalId, "otherId", kept)));
+        assertThat(jdbc.sql("select merged_into_id from leads where id = :id and deleted_at is not null")
+                .param("id", kept).query(Long.class).single()).isEqualTo(canonicalId);
+        assertThat(require(HttpStatus.OK, request(HttpMethod.GET, "/leads/" + canonicalId + "/notes", admin, null))
+                .findValuesAsText("note")).containsExactly("Keep this note");
+        assertThat(request(HttpMethod.POST, "/leads/" + kept + "/restore", admin, null).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    }
+
+    @Test
+    void taskActivityAndAttachmentAreScopedToTheTask() {
+        var task = require(HttpStatus.CREATED, request(HttpMethod.POST, "/tasks", admin,
+                Map.of("title", "Synthetic task attachment", "assignedTo", staff.id())));
+        String base = "/tasks/" + task.path("id").asLong();
+        byte[] contents = "%PDF-1.4\nSynthetic task file\n%%EOF".getBytes(StandardCharsets.US_ASCII);
+        var parts = new LinkedMultiValueMap<String, Object>();
+        parts.add("file", new ByteArrayResource(contents) {
+            @Override
+            public String getFilename() {
+                return "task.pdf";
+            }
+        });
+        var headers = new HttpHeaders();
+        headers.setBearerAuth(admin.token());
+        headers.setContentType(MediaType.MULTIPART_FORM_DATA);
+        var attachment = require(HttpStatus.CREATED, http.exchange("/api/v1" + base + "/attachments",
+                HttpMethod.POST, new HttpEntity<>(parts, headers), JsonNode.class));
+        String download = base + "/attachments/" + attachment.path("id").asLong() + "/download";
+        assertThat(request(HttpMethod.GET, download, outsider, null).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(request(HttpMethod.GET, base + "/activity", outsider, null).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        headers.remove(HttpHeaders.CONTENT_TYPE);
+        headers.setBearerAuth(staff.token());
+        var response = http.exchange("/api/v1" + download, HttpMethod.GET, new HttpEntity<>(headers), byte[].class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).isEqualTo(contents);
+        var activity = require(HttpStatus.OK, request(HttpMethod.GET, base + "/activity", staff, null));
+        assertThat(activity.path("content").findValuesAsText("description")).contains("Added task attachment");
+    }
+
+    @Test
+    void patientCanUploadOnceAndFileIsEncrypted() {
+        long patient = jdbc.sql("""
+                insert into patients (tenant_id, patient_code, name, phone)
+                select id, 'INTEGRATION-PUBLIC-RX', 'Synthetic upload patient', '6000000053' from tenants
+                where code = 'default' returning id
+                """).query(Long.class).single();
+        String issuePath = "/prescriptions/patient/" + patient + "/upload-link";
+        assertThat(request(HttpMethod.POST, issuePath, staff, null).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        String token = require(HttpStatus.OK, request(HttpMethod.POST, issuePath, admin, null)).path("token").asText();
+        var parts = new LinkedMultiValueMap<String, Object>();
+        parts.add("token", token);
+        parts.add("file", new ByteArrayResource("%PDF-1.4\nSynthetic prescription\n%%EOF".getBytes(StandardCharsets.US_ASCII)) {
+            @Override
+            public String getFilename() {
+                return "prescription.pdf";
+            }
+        });
+        var headers = new HttpHeaders();
+        headers.setContentType(MediaType.MULTIPART_FORM_DATA);
+        String path = "/api/v1/public/prescription-upload";
+        var request = new HttpEntity<>(parts, headers);
+        assertThat(http.exchange(path, HttpMethod.POST, request, JsonNode.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(http.exchange(path, HttpMethod.POST, request, JsonNode.class).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(jdbc.sql("""
+                select count(*) from prescriptions r join file_uploads f on f.tenant_id = r.tenant_id and f.id = r.file_id
+                where r.patient_id = :patient and r.upload_channel = 'PATIENT' and f.is_encrypted
+                """).param("patient", patient).query(Long.class).single()).isEqualTo(1L);
+    }
+
+    @Test
+    void bulkUserStatusReportsIndividualFailuresWithoutRollingBackSuccessfulRecords() {
+        var target = createStaff("integration-bulk-target@example.test", "6000000054");
+        String path = "/users/bulk/status";
+        var result = require(HttpStatus.OK, request(HttpMethod.PATCH, path, admin,
+                Map.of("ids", java.util.List.of(admin.id(), target.id(), target.id()), "status", "INACTIVE")));
+        assertThat(result.path("succeeded").size()).isEqualTo(1);
+        assertThat(result.path("succeeded").get(0).asLong()).isEqualTo(target.id());
+        assertThat(result.path("failed").get(0).path("code").asText()).isEqualTo("SELF_DEACTIVATION");
+        assertThat(jdbc.sql("select status from users where id = :id").param("id", target.id()).query(String.class).single())
+                .isEqualTo("INACTIVE");
+    }
+
+    @Test
+    void scriptRevisionKeepsThePreviousBody() {
+        String endpoint = "/telecaller/scripts";
+        var created = require(HttpStatus.CREATED, request(HttpMethod.POST, endpoint, admin,
+                Map.of("title", "Synthetic calling script", "bodyHtml", "<p>Version one</p>", "active", true)));
+        String script = endpoint + "/" + created.path("id").asLong();
+        require(HttpStatus.OK, request(HttpMethod.PUT, script, admin,
+                Map.of("title", "Synthetic calling script", "bodyHtml", "<p>Version two</p>", "active", true)));
+        var revisions = require(HttpStatus.OK, request(HttpMethod.GET, script + "/revisions", admin, null));
+        assertThat(revisions.findValuesAsText("versionNo")).containsExactly("2", "1");
+        assertThat(require(HttpStatus.OK, request(HttpMethod.GET, script + "/revisions/1", admin, null))
+                .path("bodyHtml").asText()).isEqualTo("<p>Version one</p>");
+    }
+
+    @Test
     void tokenIsRequiredForStompConnect() throws Exception {
         BlockingQueue<String> inbox = new LinkedBlockingQueue<>();
         WebSocket socket = connect(inbox);

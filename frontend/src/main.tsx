@@ -22,6 +22,11 @@ const Chat = lazy(() => import('./Chat').then((module) => ({ default: module.Cha
 const Mis = lazy(() => import('./Mis').then((module) => ({ default: module.Mis })));
 const Profile = lazy(() => import('./Profile').then((module) => ({ default: module.Profile })));
 const Resources = lazy(() => import('./Resources').then((module) => ({ default: module.Resources })));
+const LeadImport = lazy(() => import('./LeadImport').then((module) => ({ default: module.LeadImport })));
+const LeadDuplicates = lazy(() => import('./LeadDuplicates').then((module) => ({ default: module.LeadDuplicates })));
+const PatientUpload = lazy(() => import('./PatientUpload').then((module) => ({ default: module.PatientUpload })));
+const LeadBoard = lazy(() => import('./Kanban').then((module) => ({ default: module.LeadBoard })));
+const SalesBoard = lazy(() => import('./Kanban').then((module) => ({ default: module.SalesBoard })));
 const notifications: Screen = {
   slug: 'notifications', title: 'Notifications', permission: 'NOTIFICATION_VIEW', endpoint: '/notifications',
   columns: [['title', 'Notification'], ['type', 'Type'], ['createdAt', 'Received'], ['readAt', 'Read']],
@@ -139,6 +144,13 @@ function ScreenIndex() {
   const { user } = useAuth();
   const available = new Set(['AU-01', 'AU-02', 'AU-03', 'AU-04', 'AU-08', 'AU-09', 'AU-11', 'SH-01', 'SH-02', 'SH-03', 'SH-07']);
   const partial = new Set(['AU-05', 'AU-06', 'SH-04', 'SH-06', 'SH-08', 'SH-10', 'LD-03', 'LD-04', 'TC-02', 'TC-03', 'TC-05', 'TC-06', 'TC-12', 'TC-13', 'TC-15', 'HR-06', 'TK-02']);
+  const leadTools: Record<string, { path: string; permission: string }> = Object.fromEntries([
+    ['LD-02', { path: '/leads/board', permission: 'LEAD_VIEW' }],
+    ...['LD-08', 'LD-09', 'LD-10', 'LD-11', 'LD-12'].map((id) => [id, { path: '/leads/import', permission: 'LEAD_IMPORT' }]),
+    ...['LD-13', 'LD-14'].map((id) => [id, { path: '/leads/duplicates', permission: 'LEAD_MERGE' }]),
+    ['LD-21', { path: '/workspace/leads', permission: 'LEAD_EXPORT' }],
+    ['SL-05', { path: '/sales/board', permission: 'PIPELINE_VIEW' }],
+  ]);
   return <><header className="page-header"><div><h1>Screen index</h1><p className="muted">Screens available to your role</p></div></header>
     <div className="panel">
       <Tabs items={[
@@ -147,8 +159,12 @@ function ScreenIndex() {
           dataSource={blueprintScreens.map(([id, title]) => ({ id, title, screen: screens.find((screen) => screen.id === id) }))}
           columns={[
             { title: 'Screen ID', dataIndex: 'id' },
-            { title: 'Screen', render: (_, row) => row.screen && user?.permissions.includes(row.screen.permission) ? <Link to={'/workspace/' + row.screen.slug}>{row.title}</Link> : row.title },
-            { title: 'Coverage', render: (_, row) => available.has(row.id) ? <Tag color="green">Available</Tag> :
+            { title: 'Screen', render: (_, row) => {
+              const tool = leadTools[row.id];
+              if (tool && user?.permissions.includes(tool.permission)) return <Link to={tool.path}>{row.title}</Link>;
+              return row.screen && user?.permissions.includes(row.screen.permission) ? <Link to={'/workspace/' + row.screen.slug}>{row.title}</Link> : row.title;
+            } },
+            { title: 'Coverage', render: (_, row) => available.has(row.id) || leadTools[row.id] ? <Tag color="green">Available</Tag> :
               row.screen || partial.has(row.id) || row.id.startsWith('DB-') ? <Tag color="gold">Partial</Tag> : <Tag>Pending</Tag> },
           ]} /> },
       ]} />
@@ -158,6 +174,18 @@ function ScreenIndex() {
 
 function MisRoute() {
   return useAuth().user?.permissions.includes('MIS_VIEW') ? <Mis /> : <AccessDenied />;
+}
+
+function LeadToolRoute({ type }: { type: 'import' | 'duplicates' }) {
+  const { user } = useAuth();
+  if (type === 'import') return user?.permissions.includes('LEAD_IMPORT') ? <LeadImport /> : <AccessDenied />;
+  return user?.permissions.includes('LEAD_MERGE') ? <LeadDuplicates /> : <AccessDenied />;
+}
+
+function BoardRoute({ type }: { type: 'lead' | 'sales' }) {
+  const { user } = useAuth();
+  if (type === 'lead') return user?.permissions.includes('LEAD_VIEW') ? <LeadBoard /> : <AccessDenied />;
+  return user?.permissions.includes('PIPELINE_VIEW') ? <SalesBoard /> : <AccessDenied />;
 }
 
 function NotificationsRoute() {
@@ -198,10 +226,15 @@ function App() {
       <Route path="/login" element={<InitialPage />} />
       <Route path="/forgot-password" element={<InitialPage />} />
       <Route path="/reset-password" element={<InitialPage />} />
+      <Route path="/submit-prescription" element={<Suspense fallback={<Spin />}><PatientUpload /></Suspense>} />
       <Route element={<Shell mode={mode} onMode={setMode} />}>
         <Route index element={<Dashboard />} />
         <Route path="/profile" element={<Profile />} />
         <Route path="/reports/daily-mis" element={<MisRoute />} />
+        <Route path="/leads/import" element={<LeadToolRoute type="import" />} />
+        <Route path="/leads/duplicates" element={<LeadToolRoute type="duplicates" />} />
+        <Route path="/leads/board" element={<BoardRoute type="lead" />} />
+        <Route path="/sales/board" element={<BoardRoute type="sales" />} />
         <Route path="/workspace/:slug" element={<ResourceRoute />} />
         <Route path="/notifications" element={<NotificationsRoute />} />
         <Route path="/screens" element={<ScreenIndex />} />

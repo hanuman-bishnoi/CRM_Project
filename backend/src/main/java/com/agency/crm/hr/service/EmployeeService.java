@@ -7,6 +7,9 @@ import com.agency.crm.common.exception.BusinessRuleException;
 import com.agency.crm.common.exception.DuplicateException;
 import com.agency.crm.common.exception.NotFoundException;
 import com.agency.crm.common.security.SecurityUtils;
+import com.agency.crm.common.security.DataScope;
+import com.agency.crm.common.security.DataScopeResolver;
+import com.agency.crm.common.exception.AccessDeniedDataScopeException;
 import com.agency.crm.hr.dto.HrDtos.EmployeeDocumentRequest;
 import com.agency.crm.hr.dto.HrDtos.EmployeeDocumentResponse;
 import com.agency.crm.hr.dto.HrDtos.EmployeeRequest;
@@ -58,6 +61,7 @@ public class EmployeeService {
     private final UserRepository userRepository;
     private final FileService fileService;
     private final AuditService auditService;
+    private final DataScopeResolver scopes;
 
     public Page<EmployeeResponse> search(String query, Long branchId, Long departmentId,
                                          Employee.Status status, Pageable pageable) {
@@ -192,7 +196,7 @@ public class EmployeeService {
     // ----------------------------------------------------------- documents
 
     public List<EmployeeDocumentResponse> documents(Long employeeId) {
-        requireEmployee(employeeId);
+        requireDocumentAccess(employeeId);
         return documentRepository.findByEmployeeIdAndDeletedAtIsNullOrderByDocTypeAsc(employeeId).stream()
                 .map(this::toDocumentResponse)
                 .toList();
@@ -201,7 +205,7 @@ public class EmployeeService {
     @Transactional
     public EmployeeDocumentResponse uploadDocument(Long employeeId, MultipartFile file,
                                                    EmployeeDocumentRequest request) {
-        Employee employee = requireEmployee(employeeId);
+        Employee employee = requireDocumentAccess(employeeId);
         FileUpload stored = fileService.upload(file, FileUpload.Category.DOCUMENT,
                 "EMPLOYEE", employee.getId());
 
@@ -224,6 +228,7 @@ public class EmployeeService {
     public EmployeeDocumentResponse verifyDocument(Long documentId) {
         EmployeeDocument document = documentRepository.findByIdAndDeletedAtIsNull(documentId)
                 .orElseThrow(() -> new NotFoundException("Document", documentId));
+        requireDocumentAccess(document.getEmployeeId());
         document.setVerified(true);
         document.setVerifiedBy(SecurityUtils.currentUserId());
         document.setVerifiedAt(Instant.now());
@@ -234,9 +239,30 @@ public class EmployeeService {
     public void deleteDocument(Long documentId) {
         EmployeeDocument document = documentRepository.findByIdAndDeletedAtIsNull(documentId)
                 .orElseThrow(() -> new NotFoundException("Document", documentId));
+        requireDocumentAccess(document.getEmployeeId());
         document.softDelete();
         documentRepository.save(document);
         fileService.softDelete(document.getFileId());
+    }
+
+    @Transactional
+    public FileService.FileContent downloadDocument(Long employeeId, Long documentId) {
+        requireDocumentAccess(employeeId);
+        var document = documentRepository.findByIdAndDeletedAtIsNull(documentId)
+                .filter(candidate -> employeeId.equals(candidate.getEmployeeId()))
+                .orElseThrow(() -> new NotFoundException("Document", documentId));
+        var file = fileService.download(document.getFileId());
+        auditService.recordSensitive("EmployeeDocument", documentId, AuditLog.Action.DOWNLOAD, "Downloaded employee document");
+        return file;
+    }
+
+    private Employee requireDocumentAccess(Long employeeId) {
+        Employee employee = requireEmployee(employeeId);
+        var caller = SecurityUtils.requireUser();
+        if (caller.getDataScope() == DataScope.ALL || (caller.getDataScope() == DataScope.BRANCH
+                && caller.getBranchId() != null && caller.getBranchId().equals(employee.getBranchId()))
+                || (employee.getUserId() != null && scopes.canAccessOwner(employee.getUserId()))) return employee;
+        throw new AccessDeniedDataScopeException();
     }
 
     // -------------------------------------------------------------- counts

@@ -288,4 +288,7 @@ public final class LeadDtos {
 
     public record ImportErrorItem(int rowNumber, String column, String errorCode, String message) {
     }
+
+    public record ImportValidationResponse(Long batchId, int totalRows, int validRows,
+                                           int invalidRows, int duplicateRows, List<ImportErrorItem> firstErrors) {}
 }

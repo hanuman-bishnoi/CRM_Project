@@ -2,11 +2,13 @@ package com.agency.crm.lead.service;
 
 import com.agency.crm.common.excel.ExcelService;
 import com.agency.crm.common.exception.BusinessRuleException;
+import com.agency.crm.common.security.DataScopeResolver;
 import com.agency.crm.common.exception.NotFoundException;
 import com.agency.crm.lead.dto.LeadDtos.ImportErrorItem;
 import com.agency.crm.lead.dto.LeadDtos.ImportMappingRequest;
 import com.agency.crm.lead.dto.LeadDtos.ImportPreviewResponse;
 import com.agency.crm.lead.dto.LeadDtos.ImportResultResponse;
+import com.agency.crm.lead.dto.LeadDtos.ImportValidationResponse;
 import com.agency.crm.lead.entity.Lead;
 import com.agency.crm.lead.entity.LeadActivity;
 import com.agency.crm.lead.entity.LeadAssignment;
@@ -25,7 +27,6 @@ import com.agency.crm.system.service.AuditService;
 import com.agency.crm.system.service.FileService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -41,7 +42,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -51,7 +51,6 @@ import java.util.Set;
  */
 @Service
 @RequiredArgsConstructor
-@Slf4j
 public class LeadImportService {
 
     /** Lead fields an uploaded column can be mapped to. */
@@ -82,6 +81,7 @@ public class LeadImportService {
     private final FileService fileService;
     private final AuditService auditService;
     private final ObjectMapper objectMapper;
+    private final DataScopeResolver scopes;
 
     // -------------------------------------------------- step 1: upload
 
@@ -141,149 +141,146 @@ public class LeadImportService {
     // --------------------------------------- steps 2 to 4: map and import
 
     @Transactional
+    public ImportValidationResponse validate(ImportMappingRequest request) {
+        LeadImportBatch batch = accessibleBatch(request.batchId(), false);
+        ValidatedBatch validation = validateRows(batch, request);
+        return new ImportValidationResponse(batch.getId(), validation.totalRows(), validation.rows().size(),
+                validation.invalid(), validation.duplicates(), firstErrors(validation.errors()));
+    }
+
+    @Transactional
     public ImportResultResponse process(ImportMappingRequest request) {
-        LeadImportBatch batch = batchRepository.findByIdAndDeletedAtIsNull(request.batchId())
-                .orElseThrow(() -> new NotFoundException("Import batch", request.batchId()));
-
-        if (batch.getStatus() == LeadImportBatch.Status.COMPLETED) {
-            throw new BusinessRuleException("BATCH_ALREADY_PROCESSED",
-                    "This file has already been imported");
-        }
-        if (!request.columnMapping().containsValue("name") || !request.columnMapping().containsValue("phone")) {
-            throw new BusinessRuleException("MAPPING_INCOMPLETE",
-                    "Name and Phone must both be mapped before importing");
-        }
-        if (batch.getFileId() == null) {
-            throw new BusinessRuleException("FILE_MISSING", "The uploaded file is no longer available");
-        }
-
+        LeadImportBatch batch = accessibleBatch(request.batchId(), true);
+        ValidatedBatch validation = validateRows(batch, request);
         LeadStatus defaultStatus = statusRepository.findFirstByDefaultStatusTrueAndDeletedAtIsNull()
                 .orElseThrow(() -> new BusinessRuleException("NO_DEFAULT_STATUS",
                         "No default lead status is configured"));
         Long sourceId = resolveSourceId(request.defaultSourceId());
+        var assignMode = parseAssignMode(request.assignMode());
+        if (assignMode == LeadImportBatch.AssignMode.SINGLE_USER && request.assignUserId() == null) {
+            throw new BusinessRuleException("ASSIGNEE_REQUIRED", "Select a user for single-user assignment");
+        }
+        if (assignMode == LeadImportBatch.AssignMode.ROUND_ROBIN && request.assignToTeamId() == null) {
+            throw new BusinessRuleException("TEAM_REQUIRED", "Select a team for round-robin assignment");
+        }
 
         batch.setColumnMapping(writeJson(request.columnMapping()));
         batch.setDefaultSourceId(sourceId);
         batch.setAssignToTeamId(request.assignToTeamId());
-        batch.setAssignMode(parseAssignMode(request.assignMode()));
+        batch.setAssignMode(assignMode);
         batch.setAssignUserId(request.assignUserId());
         batch.setStatus(LeadImportBatch.Status.PROCESSING);
         batch.setStartedAt(Instant.now());
-        batchRepository.save(batch);
 
+        for (ValidatedRow row : validation.rows()) {
+            Map<String, String> values = row.values();
+            Lead lead = new Lead();
+            lead.setName(limit(values.get("name"), 120));
+            lead.setPhone(row.phone());
+            lead.setAltPhone(normalisePhone(values.get("altPhone")));
+            lead.setEmail(limit(values.get("email"), 150));
+            lead.setSourceId(sourceId);
+            lead.setStatusId(defaultStatus.getId());
+            lead.setCity(limit(values.get("city"), 80));
+            lead.setState(limit(values.get("state"), 80));
+            lead.setPincode(normalisePincode(values.get("pincode")));
+            lead.setAddress(limit(values.get("address"), 300));
+            lead.setRequirement(limit(values.get("requirement"), 2000));
+            lead.setBudget(parseBudget(values.get("budget")));
+            lead.setImportBatchId(batch.getId());
+            lead.setTeamId(request.assignToTeamId());
+
+            Lead saved = leadRepository.save(lead);
+            applyImportAssignment(saved, batch);
+            activityRepository.save(LeadActivity.of(saved.getId(), LeadActivity.ActivityType.CREATED,
+                    "Imported from " + batch.getFileName(), "Row " + row.number()));
+        }
+
+        if (!validation.errors().isEmpty()) {
+            errorRepository.saveAll(validation.errors());
+            batch.setErrorReportFileId(buildErrorReport(batch, validation.errors()));
+        }
+        batch.setTotalRows(validation.totalRows());
+        batch.setSuccessRows(validation.rows().size());
+        batch.setFailedRows(validation.invalid());
+        batch.setDuplicateRows(validation.duplicates());
+        batch.setStatus(LeadImportBatch.Status.COMPLETED);
+        batch.setFinishedAt(Instant.now());
+        auditService.record("LeadImportBatch", batch.getId(), AuditLog.Action.IMPORT,
+                "Imported %d lead(s), %d failed, %d duplicate(s)".formatted(
+                        batch.getSuccessRows(), batch.getFailedRows(), batch.getDuplicateRows()));
+        return toResult(batch, validation.errors());
+    }
+
+    private ValidatedBatch validateRows(LeadImportBatch batch, ImportMappingRequest request) {
+        if (batch.getStatus() == LeadImportBatch.Status.COMPLETED) {
+            throw new BusinessRuleException("BATCH_ALREADY_PROCESSED", "This file has already been imported");
+        }
+        if (batch.getFileId() == null) {
+            throw new BusinessRuleException("FILE_MISSING", "The uploaded file is no longer available");
+        }
         ExcelService.SheetData sheet;
         try (var content = fileService.download(batch.getFileId()).content()) {
             sheet = excelService.read(content, batch.getFileName());
         } catch (IOException ex) {
-            batch.setStatus(LeadImportBatch.Status.FAILED);
-            batchRepository.save(batch);
             throw new BusinessRuleException("FILE_UNREADABLE", "The stored file could not be read");
         }
 
-        int success = 0;
-        int failed = 0;
+        Map<String, String> mapping = request.columnMapping();
+        Set<String> mappedFields = new HashSet<>(mapping.values());
+        if (!mappedFields.contains("name") || !mappedFields.contains("phone")
+                || mappedFields.size() != mapping.size() || !MAPPABLE_FIELDS.keySet().containsAll(mappedFields)
+                || !sheet.headers().containsAll(mapping.keySet())) {
+            throw new BusinessRuleException("MAPPING_INVALID", "Map Name and Phone and select each destination field once");
+        }
+
+        var rows = new ArrayList<ValidatedRow>();
+        var errors = new ArrayList<LeadImportError>();
+        var seenPhones = new HashSet<String>();
         int duplicates = 0;
-        List<LeadImportError> errors = new ArrayList<>();
-        Set<String> phonesInFile = new HashSet<>();
-
         for (int index = 0; index < sheet.rows().size(); index++) {
+            int rowNumber = index + 2;
             Map<String, String> row = sheet.rows().get(index);
-            int rowNumber = index + 2; // +1 for header, +1 for 1-based rows
-
-            try {
-                Map<String, String> values = applyMapping(row, request.columnMapping());
-                String name = trimmed(values.get("name"));
-                String phone = normalisePhone(values.get("phone"));
-
-                if (name == null || name.isEmpty()) {
-                    errors.add(error(batch.getId(), rowNumber, "Name", "REQUIRED", "Name is empty", row));
-                    failed++;
-                    continue;
-                }
-                if (phone == null) {
-                    errors.add(error(batch.getId(), rowNumber, "Phone", "INVALID_PHONE",
-                            "Phone must be a 10 digit Indian mobile number starting 6-9", row));
-                    failed++;
-                    continue;
-                }
-                if (!phonesInFile.add(phone)) {
-                    errors.add(error(batch.getId(), rowNumber, "Phone", "DUPLICATE_IN_FILE",
-                            "This phone appears more than once in the file", row));
-                    duplicates++;
-                    continue;
-                }
-                if (leadRepository.existsByPhoneAndDeletedAtIsNull(phone)) {
-                    if (request.skipDuplicates()) {
-                        errors.add(error(batch.getId(), rowNumber, "Phone", "DUPLICATE_EXISTING",
-                                "A lead with this phone already exists", row));
-                        duplicates++;
-                        continue;
-                    }
-                    duplicates++;
-                }
-
-                String email = trimmed(values.get("email"));
-                if (email != null && !email.isEmpty() && !email.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
-                    errors.add(error(batch.getId(), rowNumber, "Email", "INVALID_EMAIL",
-                            "Email format is not valid", row));
-                    failed++;
-                    continue;
-                }
-
-                Lead lead = new Lead();
-                lead.setName(name.length() > 120 ? name.substring(0, 120) : name);
-                lead.setPhone(phone);
-                lead.setAltPhone(normalisePhone(values.get("altPhone")));
-                lead.setEmail(email);
-                lead.setSourceId(sourceId);
-                lead.setStatusId(defaultStatus.getId());
-                lead.setCity(limit(values.get("city"), 80));
-                lead.setState(limit(values.get("state"), 80));
-                lead.setPincode(normalisePincode(values.get("pincode")));
-                lead.setAddress(limit(values.get("address"), 300));
-                lead.setRequirement(values.get("requirement"));
-                lead.setBudget(parseBudget(values.get("budget")));
-                lead.setImportBatchId(batch.getId());
-                lead.setTeamId(request.assignToTeamId());
-
-                Lead savedLead = leadRepository.save(lead);
-                applyImportAssignment(savedLead, batch);
-                leadRepository.save(savedLead);
-
-                activityRepository.save(LeadActivity.of(savedLead.getId(),
-                        LeadActivity.ActivityType.CREATED,
-                        "Imported from " + batch.getFileName(), "Row " + rowNumber));
-                success++;
-            } catch (RuntimeException ex) {
-                log.debug("Import row {} failed: {}", rowNumber, ex.getMessage());
-                errors.add(error(batch.getId(), rowNumber, null, "ROW_FAILED",
-                        ex.getMessage() == null ? "Row could not be imported" : ex.getMessage(), row));
-                failed++;
+            Map<String, String> values = applyMapping(row, mapping);
+            String name = trimmed(values.get("name"));
+            String phone = normalisePhone(values.get("phone"));
+            String email = trimmed(values.get("email"));
+            LeadImportError failure;
+            if (name == null || name.isEmpty()) {
+                failure = error(batch.getId(), rowNumber, "Name", "REQUIRED", "Name is empty", row);
+            } else if (phone == null) {
+                failure = error(batch.getId(), rowNumber, "Phone", "INVALID_PHONE",
+                        "Phone must be a 10 digit Indian mobile number starting 6-9", row);
+            } else if (email != null && !email.isEmpty() && !email.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
+                failure = error(batch.getId(), rowNumber, "Email", "INVALID_EMAIL", "Email format is not valid", row);
+            } else if (!seenPhones.add(phone)) {
+                duplicates++;
+                failure = error(batch.getId(), rowNumber, "Phone", "DUPLICATE_IN_FILE",
+                        "This phone appears more than once in the file", row);
+            } else if (leadRepository.existsByPhoneAndDeletedAtIsNull(phone)
+                    || (request.skipDuplicates() && !leadRepository.findPossibleDuplicates(phone, email == null ? "" : email).isEmpty())) {
+                duplicates++;
+                failure = error(batch.getId(), rowNumber, "Phone", "DUPLICATE_EXISTING",
+                        "A lead with matching contact data already exists", row);
+            } else {
+                rows.add(new ValidatedRow(rowNumber, phone, values));
+                continue;
             }
+            errors.add(failure);
         }
-
-        if (!errors.isEmpty()) {
-            errorRepository.saveAll(errors);
-        }
-
-        batch.setTotalRows(sheet.rowCount());
-        batch.setSuccessRows(success);
-        batch.setFailedRows(failed);
-        batch.setDuplicateRows(duplicates);
-        batch.setStatus(LeadImportBatch.Status.COMPLETED);
-        batch.setFinishedAt(Instant.now());
-
-        if (!errors.isEmpty()) {
-            batch.setErrorReportFileId(buildErrorReport(batch, errors));
-        }
-        batchRepository.save(batch);
-
-        auditService.record("LeadImportBatch", batch.getId(), AuditLog.Action.IMPORT,
-                "Imported %d lead(s), %d failed, %d duplicate(s) from %s"
-                        .formatted(success, failed, duplicates, batch.getFileName()));
-
-        return toResult(batch, errors);
+        return new ValidatedBatch(sheet.rowCount(), rows, errors, errors.size() - duplicates, duplicates);
     }
+
+    private LeadImportBatch accessibleBatch(Long id, boolean lock) {
+        LeadImportBatch batch = (lock ? batchRepository.lockBatch(id) : batchRepository.findByIdAndDeletedAtIsNull(id))
+                .orElseThrow(() -> new NotFoundException("Import batch", id));
+        scopes.assertCanAccessOwner(batch.getCreatedBy());
+        return batch;
+    }
+
+    private record ValidatedRow(int number, String phone, Map<String, String> values) {}
+    private record ValidatedBatch(int totalRows, List<ValidatedRow> rows, List<LeadImportError> errors,
+                                  int invalid, int duplicates) {}
 
     private void applyImportAssignment(Lead lead, LeadImportBatch batch) {
         switch (batch.getAssignMode()) {
@@ -323,13 +320,20 @@ public class LeadImportService {
     // ------------------------------------------------------------- queries
 
     public Page<LeadImportBatch> history(Pageable pageable) {
-        return batchRepository.findByDeletedAtIsNullOrderByCreatedAtDesc(pageable);
+        return scopes.visibleUserIds()
+                .map(users -> batchRepository.findByCreatedByInAndDeletedAtIsNullOrderByCreatedAtDesc(users, pageable))
+                .orElseGet(() -> batchRepository.findByDeletedAtIsNullOrderByCreatedAtDesc(pageable));
     }
 
     public ImportResultResponse result(Long batchId) {
-        LeadImportBatch batch = batchRepository.findByIdAndDeletedAtIsNull(batchId)
-                .orElseThrow(() -> new NotFoundException("Import batch", batchId));
+        LeadImportBatch batch = accessibleBatch(batchId, false);
         return toResult(batch, errorRepository.findByBatchIdAndDeletedAtIsNullOrderByRowNumberAsc(batchId));
+    }
+
+    public FileService.FileContent errorReport(Long batchId) {
+        Long fileId = accessibleBatch(batchId, false).getErrorReportFileId();
+        if (fileId == null) throw new NotFoundException("Import error report", batchId);
+        return fileService.download(fileId);
     }
 
     public byte[] template() {
@@ -346,14 +350,17 @@ public class LeadImportService {
     // ------------------------------------------------------------- helpers
 
     private ImportResultResponse toResult(LeadImportBatch batch, List<LeadImportError> errors) {
-        List<ImportErrorItem> firstErrors = errors.stream()
+        return new ImportResultResponse(batch.getId(), batch.getStatus().name(), batch.getTotalRows(),
+                batch.getSuccessRows(), batch.getFailedRows(), batch.getDuplicateRows(),
+                batch.getErrorReportFileId(), firstErrors(errors));
+    }
+
+    private List<ImportErrorItem> firstErrors(List<LeadImportError> errors) {
+        return errors.stream()
                 .limit(50)
                 .map(error -> new ImportErrorItem(error.getRowNumber(), error.getColumnName(),
                         error.getErrorCode(), error.getErrorMessage()))
                 .toList();
-        return new ImportResultResponse(batch.getId(), batch.getStatus().name(), batch.getTotalRows(),
-                batch.getSuccessRows(), batch.getFailedRows(), batch.getDuplicateRows(),
-                batch.getErrorReportFileId(), firstErrors);
     }
 
     private Map<String, String> applyMapping(Map<String, String> row, Map<String, String> mapping) {

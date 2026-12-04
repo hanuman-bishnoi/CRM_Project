@@ -185,6 +185,29 @@ public class ExcelService {
     public record Column<T>(String header, Function<T, Object> accessor) {
     }
 
+    public <T> byte[] writeCsv(List<Column<T>> columns, Collection<T> rows) {
+        StringBuilder result = new StringBuilder("\ufeff");
+        appendCsvRow(result, columns.stream().map(Column::header).toList());
+        for (T row : rows) {
+            appendCsvRow(result, columns.stream().map(column -> column.accessor().apply(row)).toList());
+        }
+        return result.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private void appendCsvRow(StringBuilder result, List<?> values) {
+        for (int index = 0; index < values.size(); index++) {
+            if (index > 0) result.append(',');
+            Object value = values.get(index);
+            String text = value == null ? "" : value.toString();
+            String trimmed = text.stripLeading();
+            if (value instanceof CharSequence && !trimmed.isEmpty() && "=+-@".indexOf(trimmed.charAt(0)) >= 0) {
+                text = "'" + text;
+            }
+            result.append('"').append(text.replace("\"", "\"\"")).append('"');
+        }
+        result.append("\r\n");
+    }
+
     public <T> byte[] write(String sheetName, List<Column<T>> columns, Collection<T> rows) {
         try (SXSSFWorkbook workbook = new SXSSFWorkbook(200);
              ByteArrayOutputStream output = new ByteArrayOutputStream()) {

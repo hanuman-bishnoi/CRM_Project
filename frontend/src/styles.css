@@ -103,6 +103,24 @@ kbd { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; ba
 .workflow-panel { display: grid; gap: 13px; margin-top: 20px; }
 .workflow-panel .ant-typography { margin: 5px 0 0; }
 .notification-controls { margin-bottom: 14px; flex-wrap: wrap; }
+.import-panel { display: grid; gap: 16px; margin-bottom: 18px; }
+.import-panel > h2 { font-size: 17px; }
+.bulk-tools { margin-top: 12px; flex-wrap: wrap; }
+.script-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.upload-guest { max-width: 520px; margin: 10vh auto 0; padding: 12px; }
+.kanban { display: flex; align-items: flex-start; gap: 12px; padding-bottom: 14px; overflow-x: auto; }
+.kanban-column { display: grid; gap: 9px; flex: 0 0 245px; min-height: 130px; padding: 11px; border: 1px solid var(--border); border-radius: 12px; background: var(--subtle); }
+.kanban-column.drag-target { border-color: var(--accent); }
+.kanban-heading { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.kanban-heading h2 { font-size: 14px; }
+.kanban-heading .muted { font-size: 11px; }
+.kanban-card { display: grid; gap: 8px; padding: 12px; font-size: 12px; }
+.kanban-card[draggable="true"] { cursor: grab; }
+.page-header .actions { flex-wrap: wrap; }
+.mapping-grid, .duplicate-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.mapping-grid label { display: block; margin-bottom: 4px; font-weight: 500; }
+.mapping-grid .ant-select { width: 100%; }
+.duplicate-comparison { margin-top: 15px; }
 .operational-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; }
 .operational-banner > div:nth-child(2) { margin-right: auto; }
 .operational-banner p { margin-top: 4px; font-size: 12px; }
@@ -165,6 +183,7 @@ kbd { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; ba
   .bottom-nav a.active { color: var(--accent); }
   .dashboard-grid { grid-template-columns: minmax(0, 1fr); }
   .chat-grid { grid-template-columns: minmax(0, 1fr); }
+  .mapping-grid, .duplicate-comparison { grid-template-columns: minmax(0, 1fr); }
   .chat-rooms { max-height: 190px; overflow-y: auto; }
   .panel { padding: 14px; }
   .data-panel { padding: 0; }

@@ -1,6 +1,8 @@
 package com.agency.crm.hr.web;
 
 import com.agency.crm.common.web.ActionResponse;
+import com.agency.crm.common.web.BulkResult;
+import com.agency.crm.common.exception.BusinessRuleException;
 import com.agency.crm.common.web.PageResponse;
 import com.agency.crm.hr.dto.HrDtos.ApplyLeaveRequest;
 import com.agency.crm.hr.dto.HrDtos.LeaveBalanceResponse;
@@ -11,6 +13,9 @@ import com.agency.crm.hr.service.LeaveService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
@@ -98,6 +103,24 @@ public class LeaveController {
                                        @Valid @RequestBody LeaveDecisionRequest decision) {
         return leaveService.reject(id, decision);
     }
+
+    @PatchMapping("/bulk/decision")
+    @PreAuthorize("hasAuthority('LEAVE_APPROVE')")
+    public BulkResult bulkDecision(@Valid @RequestBody BulkDecisionRequest request) {
+        var decision = new LeaveDecisionRequest(request.comment());
+        if (request.action() == BulkAction.REJECT) {
+            if (request.comment() == null || request.comment().isBlank()) {
+                throw new BusinessRuleException("REASON_REQUIRED", "Add a comment when rejecting leave");
+            }
+            return BulkResult.apply(request.ids(), id -> leaveService.reject(id, decision));
+        }
+        return BulkResult.apply(request.ids(), id -> leaveService.approve(id, decision));
+    }
+
+    public enum BulkAction { APPROVE, REJECT }
+
+    public record BulkDecisionRequest(@NotNull @Size(min = 1, max = 50) List<@NotNull @Positive Long> ids,
+                                      @NotNull BulkAction action, @Size(max = 400) String comment) {}
 
     @PatchMapping("/{id}/withdraw")
     @PreAuthorize("hasAuthority('LEAVE_VIEW')")

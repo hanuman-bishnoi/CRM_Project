@@ -213,7 +213,7 @@ public class LeadController {
 
     @GetMapping("/export")
     @PreAuthorize("hasAuthority('LEAD_EXPORT')")
-    @Operation(summary = "Export the filtered leads to Excel")
+    @Operation(summary = "Export selected columns from the filtered leads to Excel or CSV")
     public ResponseEntity<byte[]> export(
             @RequestParam(required = false) String query,
             @RequestParam(required = false) List<Long> statusIds,
@@ -224,10 +224,18 @@ public class LeadController {
             @RequestParam(required = false) String city,
             @RequestParam(required = false) List<Long> tagIds,
             @RequestParam(required = false) Instant createdFrom,
-            @RequestParam(required = false) Instant createdTo) {
+            @RequestParam(required = false) Instant createdTo,
+            @RequestParam(required = false) Boolean followUpOverdue,
+            @RequestParam(required = false) List<String> fields,
+            @RequestParam(defaultValue = "xlsx") String format) {
+
+        String extension = format.toLowerCase(java.util.Locale.ROOT);
+        if (!extension.equals("csv") && !extension.equals("xlsx")) {
+            throw new com.agency.crm.common.exception.BusinessRuleException("EXPORT_FORMAT", "Select CSV or Excel");
+        }
 
         Page<LeadListItem> page = leadService.search(query, statusIds, sourceIds, assignedTo, teamId,
-                branchId, city, tagIds, createdFrom, createdTo, null,
+                branchId, city, tagIds, createdFrom, createdTo, followUpOverdue,
                 PageRequest.of(0, 10_000, Sort.by(Sort.Direction.DESC, "createdAt")));
 
         List<ExcelService.Column<LeadListItem>> columns = List.of(
@@ -242,15 +250,27 @@ public class LeadController {
                 new ExcelService.Column<>("Next follow-up", LeadListItem::nextFollowUpAt),
                 new ExcelService.Column<>("Created", LeadListItem::createdAt));
 
-        byte[] content = excelService.write("Leads", columns, page.getContent());
+        if (fields != null) {
+            var keys = List.of("id", "name", "phone", "source", "status", "assignee", "city",
+                    "lastContacted", "nextFollowUp", "created");
+            var available = new java.util.LinkedHashMap<String, ExcelService.Column<LeadListItem>>();
+            for (int index = 0; index < keys.size(); index++) available.put(keys.get(index), columns.get(index));
+            if (fields.isEmpty() || !available.keySet().containsAll(fields)) {
+                throw new com.agency.crm.common.exception.BusinessRuleException("EXPORT_FIELDS", "Select valid lead columns");
+            }
+            columns = fields.stream().distinct().map(available::get).toList();
+        }
+        byte[] content = extension.equals("csv") ? excelService.writeCsv(columns, page.getContent())
+                : excelService.write("Leads", columns, page.getContent());
         auditService.record("Lead", null, AuditLog.Action.EXPORT,
-                "Exported " + page.getNumberOfElements() + " lead(s) to Excel");
+                "Exported " + page.getNumberOfElements() + " lead(s) as " + extension);
 
         return ResponseEntity.ok()
-                .contentType(MediaType.parseMediaType(
-                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                .cacheControl(org.springframework.http.CacheControl.noStore())
+                .contentType(MediaType.parseMediaType(extension.equals("csv") ? "text/csv;charset=UTF-8"
+                        : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
-                        .filename("leads-" + java.time.LocalDate.now() + ".xlsx").build().toString())
+                        .filename("leads-" + java.time.LocalDate.now() + "." + extension).build().toString())
                 .body(content);
     }
 }

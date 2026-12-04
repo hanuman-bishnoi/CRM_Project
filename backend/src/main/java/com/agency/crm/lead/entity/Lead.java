@@ -85,6 +85,12 @@ public class Lead extends TenantEntity {
     @Column(name = "import_batch_id")
     private Long importBatchId;
 
+    @Column(name = "duplicate_kept", nullable = false)
+    private boolean duplicateKept;
+
+    @Column(name = "merged_into_id")
+    private Long mergedIntoId;
+
     public boolean isConverted() {
         return convertedAt != null;
     }

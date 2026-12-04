@@ -135,6 +135,20 @@ public class TaskController {
         return taskService.attachments(id);
     }
 
+    @GetMapping("/{id}/activity")
+    @PreAuthorize("hasAuthority('TASK_VIEW')")
+    public PageResponse<TaskService.TaskActivity> activity(@PathVariable Long id,
+            @PageableDefault(size = 20) Pageable pageable) {
+        return PageResponse.of(taskService.activity(id, pageable));
+    }
+
+    @GetMapping("/{id}/attachments/{attachmentId}/download")
+    @PreAuthorize("hasAuthority('TASK_VIEW')")
+    public org.springframework.http.ResponseEntity<org.springframework.core.io.InputStreamResource> downloadAttachment(
+            @PathVariable Long id, @PathVariable Long attachmentId) {
+        return com.agency.crm.system.web.PrivateFileResponse.download(taskService.downloadAttachment(id, attachmentId));
+    }
+
     @PostMapping(path = "/{id}/attachments", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasAuthority('TASK_EDIT')")

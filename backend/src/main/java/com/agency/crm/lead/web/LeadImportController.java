@@ -4,15 +4,18 @@ import com.agency.crm.common.web.PageResponse;
 import com.agency.crm.lead.dto.LeadDtos.ImportMappingRequest;
 import com.agency.crm.lead.dto.LeadDtos.ImportPreviewResponse;
 import com.agency.crm.lead.dto.LeadDtos.ImportResultResponse;
+import com.agency.crm.lead.dto.LeadDtos.ImportValidationResponse;
 import com.agency.crm.lead.entity.LeadImportBatch;
 import com.agency.crm.lead.service.LeadImportService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.core.io.InputStreamResource;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
 import org.springframework.http.ContentDisposition;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -62,6 +65,12 @@ public class LeadImportController {
         return importService.upload(file);
     }
 
+    @PostMapping("/validate")
+    @PreAuthorize("hasAuthority('LEAD_IMPORT')")
+    public ImportValidationResponse validate(@Valid @RequestBody ImportMappingRequest request) {
+        return importService.validate(request);
+    }
+
     @PostMapping("/process")
     @PreAuthorize("hasAuthority('LEAD_IMPORT')")
     @Operation(summary = "Steps 2 to 4: confirm the mapping, validate and import")
@@ -74,6 +83,19 @@ public class LeadImportController {
     @Operation(summary = "Result of one import, including the first 50 errors")
     public ImportResultResponse result(@PathVariable Long batchId) {
         return importService.result(batchId);
+    }
+
+    @GetMapping("/{batchId}/errors.xlsx")
+    @PreAuthorize("hasAuthority('LEAD_IMPORT')")
+    public ResponseEntity<InputStreamResource> errorReport(@PathVariable Long batchId) {
+        var file = importService.errorReport(batchId);
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename("import-errors-" + batchId + ".xlsx").build().toString())
+                .contentType(MediaType.parseMediaType(file.metadata().getMimeType()))
+                .contentLength(file.metadata().getSizeBytes())
+                .body(new InputStreamResource(file.content()));
     }
 
     @GetMapping("/history")

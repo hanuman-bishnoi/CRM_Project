@@ -115,6 +115,13 @@ public class HrController {
         return employeeService.documents(id);
     }
 
+    @GetMapping("/{id}/documents/{documentId}/download")
+    @PreAuthorize("hasAuthority('EMPLOYEE_VIEW')")
+    public org.springframework.http.ResponseEntity<org.springframework.core.io.InputStreamResource> downloadDocument(
+            @PathVariable Long id, @PathVariable Long documentId) {
+        return com.agency.crm.system.web.PrivateFileResponse.download(employeeService.downloadDocument(id, documentId));
+    }
+
     @PostMapping(path = "/{id}/documents", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasAuthority('EMPLOYEE_EDIT')")
